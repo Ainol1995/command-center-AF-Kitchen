@@ -60,8 +60,30 @@ function afkOpenReconciliationPreview(){
     const list=add(serverBox,'details');list.open=true;add(list,'summary','Reconciliation History / Before-balance backup','text-xs font-bold');
     for(const row of result.history||[]){const line=add(list,'div',undefined,'border-b py-1 text-xs');add(line,'p',String(row.type)+' · '+String(row.at)+' · '+String(row.orderId||row.id));add(line,'pre',JSON.stringify(row.details,null,2),'text-[10px] whitespace-pre-wrap break-words')}
   };
-  button(serverBox,'Check backend readiness',async()=>{
-    try{const r=await pushCloudAction({action:'reconCapability'});if(!r?.ok||!r.ready){serverNote.textContent='Backend not enabled. Use Save Draft and local Preview only.';return}afkReconHandleMeta(r);serverNote.textContent=r.active?'Reconciliation already applied.':'Backend available; server preview is enabled.';if(serverPreviewButton)serverPreviewButton.disabled=!!r.active;if(r.active)await readHistory()}catch(e){serverNote.textContent=e.message}
+  serverNote.setAttribute('role','status');
+  serverNote.setAttribute('aria-live','polite');
+  const readinessButton=button(serverBox,'Check backend readiness',async()=>{
+    if(readinessButton.disabled)return;
+    readinessButton.disabled=true;readinessButton.textContent='Checking…';
+    serverNote.textContent='Checking connection to Apps Script…';
+    if(serverPreviewButton)serverPreviewButton.disabled=true;
+    try{
+      if(!config.scriptUrl||!config.pin){serverNote.textContent='Cloud URL or PIN is not configured. Check Setup.';return;}
+      if(hasPendingStockChanges()||pendingCloudActionCount>0||isSyncing){serverNote.textContent='Cloud sync is busy or stock changes are pending. Finish sync before checking.';return;}
+      const r=await pushCloudAction({action:'reconCapability'});
+      if(!r?.ok){
+        const code=String(r?.error||'NO_RESPONSE');
+        serverNote.textContent=code==='UNKNOWN_ACTION'?'Backend version is old (UNKNOWN_ACTION). Apps Script deployment is required.':code==='NETWORK_ERROR'?'Connection failed or timed out. Check internet and Cloud URL, then retry.':'Backend check failed: '+code+'. '+String(r?.message||'');
+        return;
+      }
+      if(typeof r.active!=='boolean'||typeof r.ready!=='boolean'){serverNote.textContent='Backend returned an incompatible response. Apps Script deployment must be checked.';return;}
+      afkReconHandleMeta(r);
+      if(!r.ready){serverNote.textContent='Backend connected, but reconciliation is not enabled. Save Draft remains available.';return;}
+      serverNote.textContent=r.active?'Reconciliation already applied.':'Backend ready. Server Preview is enabled.';
+      if(serverPreviewButton)serverPreviewButton.disabled=!!r.active;
+      if(r.active)await readHistory();
+    }catch(e){serverNote.textContent='Backend check failed: '+String(e?.message||e);}
+    finally{readinessButton.disabled=false;readinessButton.textContent='Check backend readiness';}
   });
   if(afkReconIsActive()){add(panel,'p','Opening balance already applied. Use Check backend readiness to view Reconciliation History.','text-xs font-bold');return;}
 
