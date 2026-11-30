@@ -2933,6 +2933,8 @@
 
     async function pushCloudAction(payload) {
       if (!config.scriptUrl) return null;
+      const readinessOnly = payload?.action === 'reconCapability';
+      if (readinessOnly && hasPendingStockChanges()) return {ok:false,error:'PENDING_STOCK_SYNC_FAILED',message:'Finish pending stock sync first.'};
       if (!['updateStock', 'saveConfig', 'saveIngredient'].includes(payload?.action) && hasPendingStockChanges()) {
         const flushed = await flushPendingStockChanges();
         if (!flushed) return { ok: false, error: 'PENDING_STOCK_SYNC_FAILED', message: 'Pending inventory changes could not be synced first.' };
@@ -2942,7 +2944,10 @@
       pendingCloudActionCount++;
       if (spin) spin.classList.add('animate-spin');
 
+      let readinessTimer=null;
+      const readinessController=readinessOnly ? new AbortController() : null;
       try {
+        if(readinessController) readinessTimer=setTimeout(()=>readinessController.abort(),15000);
         const fullPayload = Object.assign({ pin: config.pin, reconClientVersion: 1 }, payload);
         if (['saveIngredient','reconAdjust'].includes(payload.action)) {
           fullPayload.expectedVersion = payload.expectedVersion || getCloudSyncMeta().version;
@@ -2951,9 +2956,11 @@
         const res = await fetch(config.scriptUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify(fullPayload)
+          body: JSON.stringify(fullPayload),
+          ...(readinessController?{signal:readinessController.signal}:{})
         });
         const json = await res.json();
+        if(readinessOnly)return json; // capability check must not acknowledge a new data version
         if (json.ok) {
           if (typeof afkReconHandleMeta === 'function') afkReconHandleMeta(json.reconciliation);
           rememberCloudSync(json.version, json.serverTime);
@@ -2992,9 +2999,10 @@
         }
         return json;
       } catch (err) {
-        updateSyncHeaderBadge(false, 'Offline (Saved Locally)');
+        if(!readinessOnly)updateSyncHeaderBadge(false, 'Offline (Saved Locally)');
         return { ok: false, error: 'NETWORK_ERROR', message: String(err.message || err) };
       } finally {
+        if(readinessTimer!==null)clearTimeout(readinessTimer);
         pendingCloudActionCount = Math.max(0, pendingCloudActionCount - 1);
         if (spin) spin.classList.remove('animate-spin');
         scheduleDeferredCloudSync();
@@ -5882,6 +5890,6 @@
     }
 
   </script>
-  <script src="stock-reconciliation-preview.js?v=3"></script>
+  <script src="stock-reconciliation-preview.js?v=4"></script>
 </body>
 </html>
