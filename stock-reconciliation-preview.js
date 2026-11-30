@@ -33,6 +33,14 @@ function afkPendingReceiptCheck(data){
     if(remaining>0&&!['Closed Short','Cancelled'].includes(p.status))pending.push({purchaseId:p.id,itemId:i.id,name:i.name||i.ingredientId,unit:i.unit,remaining});
   }return pending;
 }
+function afkReconHandleMeta(meta){
+  if(!meta||typeof meta.active!=='boolean')return;
+  const key='AFK_RECON_ACTIVE:'+config.scriptUrl;
+  if(meta.active)localStorage.setItem(key,'1');else localStorage.removeItem(key);
+}
+function afkReconIsActive(){return localStorage.getItem('AFK_RECON_ACTIVE:'+config.scriptUrl)==='1';}
+function afkReconRequestId(){return 'RECON_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,12);}
+
 function afkOpenReconciliationPreview(){
   const panel=document.getElementById('afk-reconcile-panel');
   if(!panel)return;
@@ -42,7 +50,20 @@ function afkOpenReconciliationPreview(){
   const button=(parent,txt,fn)=>{const b=add(parent,'button',txt,'text-xs font-bold rounded-xl border border-stone-300 bg-white px-3 py-2');b.type='button';b.addEventListener('click',fn);return b};
   const header=add(panel,'div',undefined,'flex items-center justify-between gap-2');
   add(header,'h3','Stock Reconciliation · Preview','font-extrabold text-sm');button(header,'Close',()=>{panel.hidden=true;panel.replaceChildren()});
-  add(panel,'p','Preparation mode. Drafts are saved on this device only. No stock changes. Sync before counting.','text-xs text-amber-800');
+  add(panel,'p','Drafts are saved on this device. Inventory is changed only after the server validates and confirms an application. Sync before counting.','text-xs text-amber-800');
+  const serverBox=add(panel,'div',undefined,'border rounded-xl p-2 space-y-2');
+  const serverNote=add(serverBox,'p','Backend readiness not checked.','text-xs font-semibold');
+  const readHistory=async()=>{
+    const result=await pushCloudAction({action:'reconHistory'});
+    if(!result?.ok)throw Error(result?.message||result?.error||'History unavailable');
+    const list=add(serverBox,'details');list.open=true;add(list,'summary','Reconciliation History / Before-balance backup','text-xs font-bold');
+    for(const row of result.history||[]){const line=add(list,'div',undefined,'border-b py-1 text-xs');add(line,'p',String(row.type)+' · '+String(row.at)+' · '+String(row.orderId||row.id));add(line,'pre',JSON.stringify(row.details,null,2),'text-[10px] whitespace-pre-wrap break-words')}
+  };
+  button(serverBox,'Check backend readiness',async()=>{
+    try{const r=await pushCloudAction({action:'reconCapability'});if(!r?.ok||!r.ready){serverNote.textContent='Backend not enabled. Use Save Draft and local Preview only.';return}afkReconHandleMeta(r);serverNote.textContent=r.active?'Reconciliation already applied.':'Backend available; server preview is enabled.';if(r.active)await readHistory()}catch(e){serverNote.textContent=e.message}
+  });
+  if(afkReconIsActive()){add(panel,'p','Opening balance already applied. Use Reconciliation History and existing inventory operations.','text-xs font-bold');return;}
+
   if(!getCloudSyncMeta().lastSyncedAt||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0||isSyncing){add(panel,'p','Please finish cloud sync and publish or revert any recipe draft before opening the preview.','text-xs font-bold text-rose-700');return;}
   const fingerprint=()=>JSON.stringify({orders:orders.map(o=>[o.id,o.status,o.updatedAt,o.items]),ingredients:config.ingredients,recipes:config.recipes,addons:config.addons,flavourRules:config.flavourRulesByTarget,version:getCloudSyncMeta().version});
   const before=fingerprint();
@@ -99,6 +120,8 @@ function afkOpenReconciliationPreview(){
     reviews[o.id]={select,remaining};
   }
   const out=add(panel,'div',undefined,'space-y-2');
+  const applyKey='AFK_RECON_APPLY_PENDING:'+config.scriptUrl;
+  let prepared=null;
   const draftKey='AFK_RECON_DRAFT_V1:'+config.scriptUrl;
   const draftNote=add(panel,'p','','text-xs font-semibold');
   let stale=false;
@@ -132,6 +155,7 @@ function afkOpenReconciliationPreview(){
 
   const message=add(panel,'p','','text-xs font-bold text-rose-700');
   const compute=()=>{
+    prepared=null;
     out.replaceChildren();message.textContent='';
     try{
       if(fingerprint()!==before||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0)throw Error('App data changed. Close and reopen the preview, then recount if needed.');
@@ -142,8 +166,46 @@ function afkOpenReconciliationPreview(){
       add(out,'h4','3. Proposed available balance (not saved)','font-bold text-xs');
       for(const r of result){const box=add(out,'div',undefined,'border rounded-lg p-2');add(box,'p',r.name,'font-bold text-xs');add(box,'p',`Physical: ${r.physical} · Reserved: ${r.reserved} · Available: ${r.available} ${r.unit}`,'text-xs');add(box,'p',`Current system: ${r.system??'Unconfirmed'} · Adjustment: ${r.variance??'Review required'}`,'text-xs');if(r.shortage)add(box,'p',`Shortage: ${r.shortage} ${r.unit}`,'text-xs font-bold text-rose-700')}
       add(out,'p',pendingRows===null?'Pending receipt check not completed.':pendingRows.length?'Pending receipts exist; review them first.':'Outstanding purchase check complete.','text-xs text-amber-800');
-      add(out,'p','Preview only. No stock values have been written. Reconciliation commit and transaction protection are not yet enabled in LIVE.','text-xs text-amber-800');
+      add(out,'p','Local estimate only. Use Server Preview for final validation and application if enabled.','text-xs text-amber-800');
     }catch(e){message.textContent=e.message}
   };
   button(panel,'Calculate proposed balance',compute);
+  const serverPreview=button(panel,'Server Preview',async()=>{
+    prepared=null;apply.disabled=true;serverPreview.disabled=true;message.textContent='';
+    try{
+      if(fingerprint()!==before||stale&&!reviewed.checked||hasPendingStockChanges()||hasConfigDraft||isSyncing)throw Error('Recheck draft and sync first.');
+      const draft=capture();
+      const src=await pushCloudAction({action:'reconSource'});
+      if(!src?.ok)throw Error(src?.message||src?.error||'Backend not enabled.');
+      if(fingerprint()!==before){await syncFromCloud(true,true);throw Error('Cloud data changed; reopen and recheck.')}
+      const result=await pushCloudAction({action:'reconPreview',token:src.token,draft});
+      if(!result?.ok)throw Error(result?.message||result?.error||'Server preview failed');
+      if(fingerprint()!==before||JSON.stringify(capture())!==JSON.stringify(draft))throw Error('Draft changed during preview.');
+      out.replaceChildren();add(out,'h4','Server-validated balances','font-bold text-xs');
+      for(const b of result.balances||[]){add(out,'p',b.name+' · physical '+b.physical+' · reserved '+b.reserved+' · available '+b.available+' '+b.unit,'text-xs')}
+      for(const p of result.pending||[])add(out,'p','Outstanding: '+p.name+' · '+p.remaining+' '+p.unit,'text-xs text-amber-800');
+      if(!result.canApply)throw Error('Shortage detected. Resolve before applying.');
+      prepared={token:src.token,draft,pendingAcknowledged:(result.pending||[]).map(x=>x.id),requestId:afkReconRequestId()};
+      apply.disabled=false;
+    }catch(e){message.textContent=e.message}finally{serverPreview.disabled=false}
+  });
+  const apply=button(panel,'Confirm & Apply Reconciliation',async()=>{
+    if(!prepared||fingerprint()!==before||JSON.stringify(capture())!==JSON.stringify(prepared.draft)){message.textContent='Run Server Preview again.';apply.disabled=true;return;}
+    if(prepared.pendingAcknowledged.length&&!window.confirm('Confirm ALL outstanding purchase quantities have NOT physically arrived. If already received, record Receive Item first and recount.'))return;
+    if(!window.confirm('Apply the verified opening balance once? A before-balance backup and order tracking will be recorded.'))return;
+    const payload={action:'reconApply',...prepared,confirm:true};
+    try{localStorage.setItem(applyKey,JSON.stringify(payload));apply.disabled=true;const r=await pushCloudAction(payload);
+      if(!r?.ok)throw Error(r?.message||r?.error||'Confirmation uncertain. Use Check / Retry previous application.');
+      localStorage.removeItem(applyKey);localStorage.removeItem(draftKey);afkReconHandleMeta(r.reconciliation||{active:true});await syncFromCloud(true,true);afkOpenReconciliationPreview();
+    }catch(e){message.textContent=e.message}
+  });
+  apply.disabled=true;
+  button(panel,'Check / Retry previous application',async()=>{
+    try{const payload=JSON.parse(localStorage.getItem(applyKey)||'null');if(!payload)throw Error('No uncertain application saved on this device.');
+      if(!window.confirm('Check or retry the exact same application ID? It cannot be posted twice.'))return;
+      const r=await pushCloudAction(payload);if(!r?.ok)throw Error(r?.message||r?.error||'Application not confirmed');
+      localStorage.removeItem(applyKey);localStorage.removeItem(draftKey);afkReconHandleMeta(r.reconciliation||{active:true});await syncFromCloud(true,true);afkOpenReconciliationPreview();
+    }catch(e){message.textContent=e.message}
+  });
 }
+
