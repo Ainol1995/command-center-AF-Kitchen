@@ -4619,7 +4619,7 @@
         // Stock is always explicitly confirmed by Edit -> Save.
         if (key === 'stock' || !before || String(before[key] ?? '') !== String(itemData[key] ?? '')) changedFields[key] = itemData[key];
       }
-      const result = await pushCloudAction({ action: 'saveIngredient', ingredient: Object.assign({ id: idToSave }, changedFields) });
+      const result = await pushCloudAction({ action: 'saveIngredient', expectedStock: before?.stock == null ? null : Number(before.stock), ingredient: Object.assign({ id: idToSave }, changedFields) });
       if (result?.ok) {
         removePendingStockForIngredient(idToSave); // this save supersedes obsolete local stock retries
         if (!publishedConfig) rememberPublishedConfig(config);
