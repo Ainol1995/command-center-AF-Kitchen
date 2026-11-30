@@ -824,6 +824,12 @@
           Some stock balances have not been confirmed. Use Edit to enter the actual quantity (0 only if really empty). Old JSON balances are never restored automatically.
         </div>
 
+        <div class="rounded-xl border border-emerald-200 p-3 space-y-2 bg-emerald-50/40">
+          <button type="button" onclick="afkOpenReconciliationPreview()" class="w-full rounded-xl bg-emerald-800 text-white font-bold text-xs p-3">Stock Reconciliation (Preview)</button>
+          <p class="text-[10px] text-stone-600">Count actual stock, review active orders and preview adjustments. No LIVE stock writes.</p>
+          <section id="afk-reconcile-panel" hidden class="space-y-3"></section>
+        </div>
+
         <!-- 3 Clean KPI Boxes -->
         <div class="grid grid-cols-3 gap-2 text-center">
           <div class="bg-stone-50 border border-stone-200/80 rounded-xl p-2.5">
@@ -5842,5 +5848,6 @@
     }
 
   </script>
+  <script src="stock-reconciliation-preview.js?v=1"></script>
 </body>
 </html>
