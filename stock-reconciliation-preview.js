@@ -53,6 +53,7 @@ function afkOpenReconciliationPreview(){
   add(panel,'p','Drafts are saved on this device. Inventory is changed only after the server validates and confirms an application. Sync before counting.','text-xs text-amber-800');
   const serverBox=add(panel,'div',undefined,'border rounded-xl p-2 space-y-2');
   const serverNote=add(serverBox,'p','Backend readiness not checked.','text-xs font-semibold');
+  let serverPreviewButton=null;
   const readHistory=async()=>{
     const result=await pushCloudAction({action:'reconHistory'});
     if(!result?.ok)throw Error(result?.message||result?.error||'History unavailable');
@@ -60,9 +61,9 @@ function afkOpenReconciliationPreview(){
     for(const row of result.history||[]){const line=add(list,'div',undefined,'border-b py-1 text-xs');add(line,'p',String(row.type)+' · '+String(row.at)+' · '+String(row.orderId||row.id));add(line,'pre',JSON.stringify(row.details,null,2),'text-[10px] whitespace-pre-wrap break-words')}
   };
   button(serverBox,'Check backend readiness',async()=>{
-    try{const r=await pushCloudAction({action:'reconCapability'});if(!r?.ok||!r.ready){serverNote.textContent='Backend not enabled. Use Save Draft and local Preview only.';return}afkReconHandleMeta(r);serverNote.textContent=r.active?'Reconciliation already applied.':'Backend available; server preview is enabled.';if(r.active)await readHistory()}catch(e){serverNote.textContent=e.message}
+    try{const r=await pushCloudAction({action:'reconCapability'});if(!r?.ok||!r.ready){serverNote.textContent='Backend not enabled. Use Save Draft and local Preview only.';return}afkReconHandleMeta(r);serverNote.textContent=r.active?'Reconciliation already applied.':'Backend available; server preview is enabled.';if(serverPreviewButton)serverPreviewButton.disabled=!!r.active;if(r.active)await readHistory()}catch(e){serverNote.textContent=e.message}
   });
-  if(afkReconIsActive()){add(panel,'p','Opening balance already applied. Use Reconciliation History and existing inventory operations.','text-xs font-bold');return;}
+  if(afkReconIsActive()){add(panel,'p','Opening balance already applied. Use Check backend readiness to view Reconciliation History.','text-xs font-bold');return;}
 
   if(!getCloudSyncMeta().lastSyncedAt||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0||isSyncing){add(panel,'p','Please finish cloud sync and publish or revert any recipe draft before opening the preview.','text-xs font-bold text-rose-700');return;}
   const fingerprint=()=>JSON.stringify({orders:orders.map(o=>[o.id,o.status,o.updatedAt,o.items]),ingredients:config.ingredients,recipes:config.recipes,addons:config.addons,flavourRules:config.flavourRulesByTarget,version:getCloudSyncMeta().version});
@@ -189,6 +190,7 @@ function afkOpenReconciliationPreview(){
       apply.disabled=false;
     }catch(e){message.textContent=e.message}finally{serverPreview.disabled=false}
   });
+  serverPreviewButton=serverPreview;serverPreview.disabled=true;
   const apply=button(panel,'Confirm & Apply Reconciliation',async()=>{
     if(!prepared||fingerprint()!==before||JSON.stringify(capture())!==JSON.stringify(prepared.draft)){message.textContent='Run Server Preview again.';apply.disabled=true;return;}
     if(prepared.pendingAcknowledged.length&&!window.confirm('Confirm ALL outstanding purchase quantities have NOT physically arrived. If already received, record Receive Item first and recount.'))return;
