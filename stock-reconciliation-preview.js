@@ -1,0 +1,83 @@
+'use strict';
+// Read-only reconciliation preview. No storage, network or writes.
+function afkReconciliationPlan(ingredients, active, actual, reviews){
+  const number=v=>{if(v===null||v===undefined||String(v).trim()===''||!Number.isFinite(Number(v))||Number(v)<0)throw Error('Enter a valid nonnegative quantity');return Number(v)};
+  const round=v=>Math.round(v*1000000)/1000000;
+  const rows=ingredients.map(i=>({id:String(i.id),name:i.name,unit:i.unit,system:i.stock==null||i.stock===''?null:number(i.stock),physical:number(actual[i.id]),reserved:0}));
+  const byId=new Map(rows.map(x=>[x.id,x]));if(byId.size!==rows.length)throw Error('Duplicate ingredient IDs');
+  if(new Set(active.map(o=>o.id)).size!==active.length)throw Error('Duplicate order IDs');
+  for(const o of active){
+    const review=reviews[o.id];if(!review||!['made','unmade','partial'].includes(review.status))throw Error('Review every active order: '+o.id);
+    if(review.status==='made')continue;
+    if(o.warning&&review.status==='unmade')throw Error('Check recipe for '+o.id+' or use Partial and confirm remaining quantities manually.');
+    const usage=review.status==='partial'?review.remaining:o.usage;
+    if(!usage||typeof usage!=='object')throw Error('Remaining quantities missing: '+o.id);
+    let total=0;
+    for(const [id,q] of Object.entries(usage)){const v=number(q);if(!byId.has(id))throw Error('Unknown ingredient: '+id);byId.get(id).reserved+=v;total+=v}
+    if(!total)throw Error('No remaining usage for '+o.id+'; select Already made if applicable.');
+  }
+  return rows.map(r=>({...r,reserved:round(r.reserved),available:round(r.physical-r.reserved),variance:r.system===null?null:round(r.physical-r.reserved-r.system),shortage:Math.max(0,round(r.reserved-r.physical))}));
+}
+function afkOpenReconciliationPreview(){
+  const panel=document.getElementById('afk-reconcile-panel');
+  if(!panel)return;
+  panel.hidden=false;panel.replaceChildren();
+  const make=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};
+  const add=(parent,tag,txt,cls)=>{const e=make(tag,txt,cls);parent.appendChild(e);return e};
+  const button=(parent,txt,fn)=>{const b=add(parent,'button',txt,'text-xs font-bold rounded-xl border border-stone-300 bg-white px-3 py-2');b.type='button';b.addEventListener('click',fn);return b};
+  const header=add(panel,'div',undefined,'flex items-center justify-between gap-2');
+  add(header,'h3','Stock Reconciliation · Preview','font-extrabold text-sm');button(header,'Close',()=>{panel.hidden=true;panel.replaceChildren()});
+  add(panel,'p','Read-only test. No changes to orders, stock or cloud. Sync the app before starting and pause stock activity while counting.','text-xs text-amber-800');
+  if(!getCloudSyncMeta().lastSyncedAt||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0||isSyncing){add(panel,'p','Please finish cloud sync and publish or revert any recipe draft before opening the preview.','text-xs font-bold text-rose-700');return;}
+  const fingerprint=()=>JSON.stringify({orders,ingredients:config.ingredients,recipes:config.recipes,addons:config.addons,flavourRules:config.flavourRules,version:getCloudSyncMeta().version});
+  const before=fingerprint();
+  const snap=JSON.parse(JSON.stringify(config.ingredients));
+  const all=JSON.parse(JSON.stringify(orders));
+  const active=all.filter(o=>!isOrderCompleted(o)).map(o=>{
+    const items=normalizeOrderItems(o);
+    const warning=items.some(i=>!Array.isArray(config.recipes[i.sizeId])||!config.recipes[i.sizeId].length||(i.addons||[]).some(a=>{const x=config.addons.find(y=>y.name===a);return !x||!Array.isArray(config.recipes[x.id])||!config.recipes[x.id].length}));
+    return {id:String(o.id),date:o.date,customer:o.customer,usage:getOrderIngredientUsageMap(o),warning}
+  });
+  const old=all.filter(o=>/^ORD-\d{3}$/.test(String(o.id))).length;const timestamp=all.filter(o=>/^ORD-\d{13}-\d+$/.test(String(o.id))).length;
+  add(panel,'p',`${all.length} orders · ${old} short IDs · ${timestamp} timestamp IDs · ${all.length-old-timestamp} other · ${active.length} active. Historical deduction evidence: unknown for all ID formats.`,'text-xs font-semibold');
+  add(panel,'p','Last cloud sync: '+new Date(getCloudSyncMeta().lastSyncedAt).toLocaleString(),'text-[10px] text-stone-500');
+  const audit=add(panel,'details',undefined,'border rounded-xl p-2');
+  add(audit,'summary','Order ID audit (all orders)','text-xs font-bold cursor-pointer');
+  const auditList=add(audit,'div',undefined,'max-h-64 overflow-auto');
+  for(const o of all){const id=String(o.id);add(auditList,'p',`${id} · ${o.date||''} · ${isOrderCompleted(o)?'Completed':'Active'} · ${/^ORD-\d{3}$/.test(id)?'Short ID':/^ORD-\d{13}-\d+$/.test(id)?'Timestamp ID':'Other ID'} · Unknown deduction`,'text-[10px] py-1 border-b')}
+  add(panel,'h4','1. Count physical stock','text-xs font-bold');
+  const physical=Object.create(null), reviews=Object.create(null);
+  const input=(parent,label,initial='')=>{const row=add(parent,'label',undefined,'flex items-center justify-between gap-2 py-1');add(row,'span',label,'text-xs');const x=add(row,'input',undefined,'w-28 border rounded-lg p-2 text-xs bg-white');x.type='number';x.min='0';x.step='any';x.inputMode='decimal';x.placeholder='Count';x.value=initial;return x};
+  for(const i of snap){physical[i.id]=input(panel,`${i.name} (${i.unit}) · System: ${i.stock==null||i.stock===''?'Unconfirmed':i.stock}`)}
+  add(panel,'h4','2. Review active orders','text-xs font-bold');
+  add(panel,'p','Recipe quantities are estimates from the current recipe. For partly made orders, enter only the ingredients still needed. Completed historical orders are not deducted again.','text-[10px] text-stone-600');
+  for(const o of active){
+    const card=add(panel,'div',undefined,'border rounded-xl p-2 space-y-1');
+    add(card,'p',`${o.customer||''} · ${o.id} · ${o.date||''}`,'text-xs font-bold');
+    const select=add(card,'select',undefined,'w-full border rounded-lg p-2 bg-white text-xs');
+    for(const [v,t] of [['','Select production status'],['unmade','Not made — reserve current recipe'],['made','Already made — reserve nothing'],['partial','Partially made / manual remaining']]){const opt=add(select,'option',t);opt.value=v}
+    if(o.warning)add(card,'p','Recipe missing or incomplete. Use manual remaining quantities or review recipe.','text-xs text-rose-700');
+    const info=add(card,'details');add(info,'summary','Current recipe estimate','text-[10px] cursor-pointer');
+    for(const [id,q] of Object.entries(o.usage)){const i=snap.find(x=>String(x.id)===id);add(info,'p',`${i?.name||id}: ${q} ${i?.unit||''}`,'text-[10px]')}
+    const manual=add(card,'details');manual.hidden=true;add(manual,'summary','Enter remaining amount per ingredient (zero if none)','text-xs font-bold');
+    const remaining=Object.create(null);
+    for(const i of snap)remaining[i.id]=input(manual,`${i.name} (${i.unit})`,'0');
+    select.addEventListener('change',()=>{manual.hidden=select.value!=='partial';if(!manual.hidden)manual.open=true});
+    reviews[o.id]={select,remaining};
+  }
+  const out=add(panel,'div',undefined,'space-y-2');
+  const message=add(panel,'p','','text-xs font-bold text-rose-700');
+  const compute=()=>{
+    out.replaceChildren();message.textContent='';
+    try{
+      if(fingerprint()!==before||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0)throw Error('App data changed. Close and reopen the preview, then recount if needed.');
+      const actual=Object.fromEntries(Object.entries(physical).map(([id,x])=>[id,x.value]));
+      const values=Object.fromEntries(Object.entries(reviews).map(([id,r])=>[id,{status:r.select.value,remaining:Object.fromEntries(Object.entries(r.remaining).map(([k,x])=>[k,x.value]))}]));
+      const result=afkReconciliationPlan(snap,active,actual,values);
+      add(out,'h4','3. Proposed available balance (not saved)','font-bold text-xs');
+      for(const r of result){const box=add(out,'div',undefined,'border rounded-lg p-2');add(box,'p',r.name,'font-bold text-xs');add(box,'p',`Physical: ${r.physical} · Reserved: ${r.reserved} · Available: ${r.available} ${r.unit}`,'text-xs');add(box,'p',`Current system: ${r.system??'Unconfirmed'} · Adjustment: ${r.variance??'Review required'}`,'text-xs');if(r.shortage)add(box,'p',`Shortage: ${r.shortage} ${r.unit}`,'text-xs font-bold text-rose-700')}
+      add(out,'p','Preview only. No stock values have been written. Reconciliation commit and transaction protection are not yet enabled in LIVE.','text-xs text-amber-800');
+    }catch(e){message.textContent=e.message}
+  };
+  button(panel,'Calculate proposed balance',compute);
+}
