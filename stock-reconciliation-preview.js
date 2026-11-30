@@ -27,9 +27,9 @@ function afkOpenReconciliationPreview(){
   const button=(parent,txt,fn)=>{const b=add(parent,'button',txt,'text-xs font-bold rounded-xl border border-stone-300 bg-white px-3 py-2');b.type='button';b.addEventListener('click',fn);return b};
   const header=add(panel,'div',undefined,'flex items-center justify-between gap-2');
   add(header,'h3','Stock Reconciliation · Preview','font-extrabold text-sm');button(header,'Close',()=>{panel.hidden=true;panel.replaceChildren()});
-  add(panel,'p','Read-only test. No changes to orders, stock or cloud. Sync the app before starting and pause stock activity while counting.','text-xs text-amber-800');
+  add(panel,'p','Preparation mode. Drafts are saved on this device only. No stock changes. Sync before counting.','text-xs text-amber-800');
   if(!getCloudSyncMeta().lastSyncedAt||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0||isSyncing){add(panel,'p','Please finish cloud sync and publish or revert any recipe draft before opening the preview.','text-xs font-bold text-rose-700');return;}
-  const fingerprint=()=>JSON.stringify({orders,ingredients:config.ingredients,recipes:config.recipes,addons:config.addons,flavourRules:config.flavourRules,version:getCloudSyncMeta().version});
+  const fingerprint=()=>JSON.stringify({orders,ingredients:config.ingredients,recipes:config.recipes,addons:config.addons,flavourRules:config.flavourRulesByTarget,version:getCloudSyncMeta().version});
   const before=fingerprint();
   const snap=JSON.parse(JSON.stringify(config.ingredients));
   const all=JSON.parse(JSON.stringify(orders));
@@ -66,11 +66,43 @@ function afkOpenReconciliationPreview(){
     reviews[o.id]={select,remaining};
   }
   const out=add(panel,'div',undefined,'space-y-2');
+  const draftKey='AFK_RECON_DRAFT_V1:'+config.scriptUrl;
+  const draftNote=add(panel,'p','','text-xs font-semibold');
+  let stale=false;
+  const capture=()=>({actual:Object.fromEntries(Object.entries(physical).map(([id,x])=>[id,x.value])),reviews:Object.fromEntries(Object.entries(reviews).map(([id,r])=>[id,{status:r.select.value,remaining:Object.fromEntries(Object.entries(r.remaining).map(([k,x])=>[k,x.value]))}]))});
+  try {
+    const d=JSON.parse(localStorage.getItem(draftKey)||'null');
+    if(d&&d.schema===1){
+      for(const [id,v] of Object.entries(d.actual||{}))if(physical[id])physical[id].value=v;
+      for(const [id,r] of Object.entries(d.reviews||{}))if(reviews[id]){
+        reviews[id].select.value=r.status||'';
+        reviews[id].select.dispatchEvent(new Event('change'));
+        for(const [k,q] of Object.entries(r.remaining||{}))if(reviews[id].remaining[k])reviews[id].remaining[k].value=q;
+      }
+      stale=d.fingerprint!==before;
+      draftNote.textContent=stale?'Draft restored, but source changed. Recheck all quantities and orders.':'Draft restored from this device.';
+    }
+  }catch(e){draftNote.textContent='Draft could not be restored.'}
+  const acknowledge=add(panel,'label',undefined,'flex gap-2 text-xs');
+  acknowledge.hidden=!stale;
+  const reviewed=add(acknowledge,'input');reviewed.type='checkbox';
+  add(acknowledge,'span','I have rechecked counts and order reviews against the latest data.');
+  button(panel,'Save Draft',()=>{
+    try{
+      if(fingerprint()!==before||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0)throw Error('Data changed. Reopen the preview and recheck.');
+      if(stale&&!reviewed.checked)throw Error('Recheck restored draft first.');
+      localStorage.setItem(draftKey,JSON.stringify({schema:1,...capture(),fingerprint:before,savedAt:new Date().toISOString()}));
+      stale=false;acknowledge.hidden=true;draftNote.textContent='Draft saved on this device.';
+    }catch(e){draftNote.textContent=e.message}
+  });
+  button(panel,'Clear Draft',()=>{if(window.confirm('Clear saved draft and current inputs?')){localStorage.removeItem(draftKey);afkOpenReconciliationPreview()}});
+
   const message=add(panel,'p','','text-xs font-bold text-rose-700');
   const compute=()=>{
     out.replaceChildren();message.textContent='';
     try{
       if(fingerprint()!==before||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0)throw Error('App data changed. Close and reopen the preview, then recount if needed.');
+      if(stale&&!reviewed.checked)throw Error('Recheck restored draft first.');
       const actual=Object.fromEntries(Object.entries(physical).map(([id,x])=>[id,x.value]));
       const values=Object.fromEntries(Object.entries(reviews).map(([id,r])=>[id,{status:r.select.value,remaining:Object.fromEntries(Object.entries(r.remaining).map(([k,x])=>[k,x.value]))}]));
       const result=afkReconciliationPlan(snap,active,actual,values);
