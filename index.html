@@ -2886,6 +2886,7 @@
           syncRefreshNeeded = true;
           return;
         }
+        if (json.ok && typeof afkReconHandleMeta === 'function') afkReconHandleMeta(json.reconciliation);
         if (json.ok && json.changed === false) {
           rememberCloudSync(json.version, json.serverTime);
           if (!silent) showToast('Everything is up to date.');
@@ -2942,7 +2943,11 @@
       if (spin) spin.classList.add('animate-spin');
 
       try {
-        const fullPayload = Object.assign({ pin: config.pin }, payload);
+        const fullPayload = Object.assign({ pin: config.pin, reconClientVersion: 1 }, payload);
+        if (['saveIngredient','reconAdjust'].includes(payload.action)) {
+          fullPayload.expectedVersion = payload.expectedVersion || getCloudSyncMeta().version;
+          fullPayload.requestId = payload.requestId || afkReconRequestId();
+        }
         const res = await fetch(config.scriptUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -2950,6 +2955,7 @@
         });
         const json = await res.json();
         if (json.ok) {
+          if (typeof afkReconHandleMeta === 'function') afkReconHandleMeta(json.reconciliation);
           rememberCloudSync(json.version, json.serverTime);
           if (json.orderUpdatedAt && ['createOrder', 'editOrder', 'markOrderPaid', 'markOrderDone'].includes(payload.action)) {
             const targetId = payload.order?.id || payload.orderId;
@@ -4118,7 +4124,8 @@
       renderDashboardAll();
       showToast(`Order ${ord.customer} marked as completed!`);
       if (config.scriptUrl) {
-        await pushCloudAction({ action: 'markOrderDone', orderId });
+        const result = await pushCloudAction({ action: 'markOrderDone', orderId, expectedUpdatedAt: ord.updatedAt || '' });
+        if (!result?.ok) { showToast('Completion not confirmed in cloud. Checking latest data.', true); await syncFromCloud(true,true); }
         renderDashboardAll();
       }
     }
@@ -4479,6 +4486,26 @@
         openStockModal(idx);
         return;
       }
+      if (typeof afkReconIsActive === 'function' && afkReconIsActive()) {
+        if (!config.scriptUrl || !config.pin || navigator.onLine === false) { showToast('Cloud connection required for reconciled stock.', true); return; }
+        const key = 'AFK_RECON_ADJUST_PENDING:'+config.scriptUrl;
+        if (window.afkReconAdjustBusy) return;
+        window.afkReconAdjustBusy=true;
+        try {
+          let payload=JSON.parse(localStorage.getItem(key)||'null');
+          if(payload){
+            if(payload.ingredientId!==String(ingredient.id)||payload.delta!==Number(delta)){showToast('An earlier stock adjustment is uncertain. Retry the same ingredient and quantity first.',true);return;}
+            if(!confirm('Retry the exact previous adjustment? It cannot post twice.'))return;
+          }else{
+            payload={action:'reconAdjust',ingredientId:String(ingredient.id),delta:Number(delta),requestId:afkReconRequestId(),expectedVersion:getCloudSyncMeta().version};
+            localStorage.setItem(key,JSON.stringify(payload));
+          }
+          const result=await pushCloudAction(payload);
+          if(result?.ok){localStorage.removeItem(key);renderDashboardAll();showToast('Stock adjustment confirmed.');}
+          else {if(result?.error==='CONFLICT'){localStorage.removeItem(key);await syncFromCloud(true,true);}showToast(result?.message||'Adjustment not confirmed. Retry the exact request.',true);}
+        }catch(e){showToast('Adjustment uncertain: '+e.message,true);}finally{window.afkReconAdjustBusy=false;}
+        return;
+      }
       ingredient.stock = Math.max(0, Number(ingredient.stock) + delta);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
       renderStockList();
@@ -4592,7 +4619,7 @@
         // Stock is always explicitly confirmed by Edit -> Save.
         if (key === 'stock' || !before || String(before[key] ?? '') !== String(itemData[key] ?? '')) changedFields[key] = itemData[key];
       }
-      const result = await pushCloudAction({ action: 'saveIngredient', ingredient: Object.assign({ id: idToSave }, changedFields) });
+      const result = await pushCloudAction({ action: 'saveIngredient', expectedStock: before?.stock == null ? null : Number(before.stock), ingredient: Object.assign({ id: idToSave }, changedFields) });
       if (result?.ok) {
         removePendingStockForIngredient(idToSave); // this save supersedes obsolete local stock retries
         if (!publishedConfig) rememberPublishedConfig(config);
@@ -5124,7 +5151,8 @@
       showToast(`Order ${target.customer} deleted and stock restored.`);
 
       if (config.scriptUrl) {
-        await pushCloudAction({ action: 'deleteOrder', orderId: target.id, stockDeltas: getOrderStockDeltas(target, +1) });
+        const result = await pushCloudAction({ action: 'deleteOrder', orderId: target.id, expectedUpdatedAt: target.updatedAt || '', stockDeltas: getOrderStockDeltas(target, +1) });
+        if (!result?.ok) { showToast('Deletion not confirmed in cloud. Checking latest data.', true); await syncFromCloud(true,true); }
         renderDashboardAll();
       }
     }
@@ -5719,8 +5747,14 @@
       if(!Number.isFinite(q)||q<=0||q>limit||!quantityInput.value){afInvalidField(quantityInput,'Enter a quantity greater than 0 and no more than '+limit+'.');quantityInput.focus();showToast('Please fill the required fields highlighted in red.',true);return;}
       const btn=document.getElementById('af-r-save');btn.dataset.original=btn.textContent;
       const payload={action:afReceivingCorrection?'purchaseCorrect':'purchaseReceive',purchaseId:afReceiveTarget.pid,itemId:afReceiveTarget.iid,movementId:afId('MOV'),qty:afReceivingCorrection?-q:q,date:document.getElementById('af-r-date').value,notes:document.getElementById('af-r-notes').value};
-      // A timeout is ambiguous: don't automatically generate another receiving ID.
-      if(await afSubmitPurchaseAction(payload,btn)){afCloseReceiveModal();await syncFromCloud(true,true);}
+      // Retain the same receiving ID on ambiguous retries, including app restarts.
+      const key='AFK_RECEIPT_PENDING:'+config.scriptUrl;
+      if(typeof afkReconIsActive==='function'&&afkReconIsActive()){
+        let saved;try{saved=JSON.parse(localStorage.getItem(key)||'null');}catch(e){showToast('Pending receipt needs review.',true);return;}
+        if(saved){const same=['action','purchaseId','itemId','qty','date','notes'].every(k=>saved[k]===payload[k]);if(!same){showToast('Resolve the earlier pending receipt before starting another.',true);return;}payload.movementId=saved.movementId;}
+        localStorage.setItem(key,JSON.stringify(payload));
+      }
+      if(await afSubmitPurchaseAction(payload,btn)){localStorage.removeItem(key);afCloseReceiveModal();await syncFromCloud(true,true);}
       else showToast('If save timed out, refresh Purchase History before attempting again.',true);
     }
     async function afClosePurchase(pid){
@@ -5848,6 +5882,6 @@
     }
 
   </script>
-  <script src="stock-reconciliation-preview.js?v=2"></script>
+  <script src="stock-reconciliation-preview.js?v=3"></script>
 </body>
 </html>
