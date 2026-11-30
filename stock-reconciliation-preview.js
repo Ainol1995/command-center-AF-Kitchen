@@ -1,5 +1,5 @@
 'use strict';
-// Read-only reconciliation preview. No storage, network or writes.
+// Preparation only: local draft and purchase lookup; no inventory writes.
 function afkReconciliationPlan(ingredients, active, actual, reviews){
   const number=v=>{if(v===null||v===undefined||String(v).trim()===''||!Number.isFinite(Number(v))||Number(v)<0)throw Error('Enter a valid nonnegative quantity');return Number(v)};
   const round=v=>Math.round(v*1000000)/1000000;
@@ -18,6 +18,21 @@ function afkReconciliationPlan(ingredients, active, actual, reviews){
   }
   return rows.map(r=>({...r,reserved:round(r.reserved),available:round(r.physical-r.reserved),variance:r.system===null?null:round(r.physical-r.reserved-r.system),shortage:Math.max(0,round(r.reserved-r.physical))}));
 }
+function afkPendingReceiptCheck(data){
+  if(!data||!['purchases','items','receipts'].every(k=>Array.isArray(data[k])))throw Error('Purchase data unavailable');
+  const idx=a=>{const m=new Map();for(const x of a){if(!x.id||m.has(String(x.id)))throw Error('Duplicate or invalid purchase reference');m.set(String(x.id),x)}return m};
+  const purchases=idx(data.purchases),items=idx(data.items),receipts=idx(data.receipts),received=new Map(),pending=[];
+  const allowed=['Ordered','Partially Received','Fully Received','Closed Short','Cancelled'];
+  for(const p of purchases.values()){if(!allowed.includes(p.status))throw Error('Unknown purchase status');if(![...items.values()].some(i=>i.purchaseId===p.id))throw Error('Purchase has no items')}
+  for(const r of receipts.values()){const i=items.get(String(r.itemId)),q=Number(r.qty);if(!i||i.purchaseId!==r.purchaseId||i.ingredientId!==r.ingredientId||r.qty===''||r.qty==null||!Number.isFinite(q)||q===0)throw Error('Invalid receipt reference');received.set(String(i.id),(received.get(String(i.id))||0)+q)}
+  for(const i of items.values()){
+    const p=purchases.get(String(i.purchaseId)),ordered=Number(i.qty),got=received.get(String(i.id))||0;
+    if(!p||i.qty===''||i.qty==null||!Number.isFinite(ordered)||ordered<=0||got< -1e-6||got>ordered+1e-6)throw Error('Purchase quantity requires review');
+    const remaining=Math.max(0,Math.round((ordered-got)*1e6)/1e6);
+    if(p.status==='Fully Received'&&remaining>0||p.status==='Cancelled'&&got>1e-6)throw Error('Purchase status requires review');
+    if(remaining>0&&!['Closed Short','Cancelled'].includes(p.status))pending.push({purchaseId:p.id,itemId:i.id,name:i.name||i.ingredientId,unit:i.unit,remaining});
+  }return pending;
+}
 function afkOpenReconciliationPreview(){
   const panel=document.getElementById('afk-reconcile-panel');
   if(!panel)return;
@@ -27,10 +42,28 @@ function afkOpenReconciliationPreview(){
   const button=(parent,txt,fn)=>{const b=add(parent,'button',txt,'text-xs font-bold rounded-xl border border-stone-300 bg-white px-3 py-2');b.type='button';b.addEventListener('click',fn);return b};
   const header=add(panel,'div',undefined,'flex items-center justify-between gap-2');
   add(header,'h3','Stock Reconciliation · Preview','font-extrabold text-sm');button(header,'Close',()=>{panel.hidden=true;panel.replaceChildren()});
-  add(panel,'p','Read-only test. No changes to orders, stock or cloud. Sync the app before starting and pause stock activity while counting.','text-xs text-amber-800');
+  add(panel,'p','Preparation mode. Drafts are saved on this device only. No stock changes. Sync before counting.','text-xs text-amber-800');
   if(!getCloudSyncMeta().lastSyncedAt||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0||isSyncing){add(panel,'p','Please finish cloud sync and publish or revert any recipe draft before opening the preview.','text-xs font-bold text-rose-700');return;}
-  const fingerprint=()=>JSON.stringify({orders,ingredients:config.ingredients,recipes:config.recipes,addons:config.addons,flavourRules:config.flavourRules,version:getCloudSyncMeta().version});
+  const fingerprint=()=>JSON.stringify({orders:orders.map(o=>[o.id,o.status,o.updatedAt,o.items]),ingredients:config.ingredients,recipes:config.recipes,addons:config.addons,flavourRules:config.flavourRulesByTarget,version:getCloudSyncMeta().version});
   const before=fingerprint();
+  let pendingRows=null;
+  const receiptBox=add(panel,'div',undefined,'border rounded-xl p-2 space-y-1');
+  add(receiptBox,'h4','0. Pending Receive Check','text-xs font-bold');
+  const receiptNote=add(receiptBox,'div','Not checked yet.','text-xs');
+  const check=button(receiptBox,'Check pending receipts',async()=>{
+    check.disabled=true;pendingRows=null;receiptNote.textContent='Checking purchase records…';
+    try{
+      if(fingerprint()!==before||hasPendingStockChanges()||pendingCloudActionCount>0||isSyncing||hasConfigDraft)throw Error('Finish sync and reopen reconciliation first.');
+      const response=await pushCloudAction({action:'purchaseList'});
+      if(!response?.ok)throw Error('Purchase check failed. Sync and retry.');
+      if(fingerprint()!==before){await syncFromCloud(false,true);throw Error('Cloud data changed. Reopen reconciliation.');}
+      pendingRows=afkPendingReceiptCheck(response.purchaseData);
+      receiptNote.replaceChildren();
+      add(receiptNote,'p',pendingRows.length?pendingRows.length+' pending item(s). Receive only goods already physically received.':'No outstanding items reported.','text-xs font-bold');
+      for(const row of pendingRows)add(receiptNote,'p',row.name+' · '+row.remaining+' '+row.unit+' · '+row.purchaseId,'text-xs');
+      add(receiptNote,'p','This check uses applied receipts returned by the current backend; interrupted receiving is not independently verified.','text-[10px]');
+    }catch(e){receiptNote.textContent=e.message}finally{check.disabled=false}
+  });
   const snap=JSON.parse(JSON.stringify(config.ingredients));
   const all=JSON.parse(JSON.stringify(orders));
   const active=all.filter(o=>!isOrderCompleted(o)).map(o=>{
@@ -66,16 +99,49 @@ function afkOpenReconciliationPreview(){
     reviews[o.id]={select,remaining};
   }
   const out=add(panel,'div',undefined,'space-y-2');
+  const draftKey='AFK_RECON_DRAFT_V1:'+config.scriptUrl;
+  const draftNote=add(panel,'p','','text-xs font-semibold');
+  let stale=false;
+  const capture=()=>({actual:Object.fromEntries(Object.entries(physical).map(([id,x])=>[id,x.value])),reviews:Object.fromEntries(Object.entries(reviews).map(([id,r])=>[id,{status:r.select.value,remaining:Object.fromEntries(Object.entries(r.remaining).map(([k,x])=>[k,x.value]))}]))});
+  try {
+    const d=JSON.parse(localStorage.getItem(draftKey)||'null');
+    if(d&&d.schema===1){
+      for(const [id,v] of Object.entries(d.actual||{}))if(physical[id])physical[id].value=v;
+      for(const [id,r] of Object.entries(d.reviews||{}))if(reviews[id]){
+        reviews[id].select.value=r.status||'';
+        reviews[id].select.dispatchEvent(new Event('change'));
+        for(const [k,q] of Object.entries(r.remaining||{}))if(reviews[id].remaining[k])reviews[id].remaining[k].value=q;
+      }
+      stale=d.fingerprint!==before;
+      draftNote.textContent=stale?'Draft restored, but source changed. Recheck all quantities and orders.':'Draft restored from this device.';
+    }
+  }catch(e){draftNote.textContent='Draft could not be restored.'}
+  const acknowledge=add(panel,'label',undefined,'flex gap-2 text-xs');
+  acknowledge.hidden=!stale;
+  const reviewed=add(acknowledge,'input');reviewed.type='checkbox';
+  add(acknowledge,'span','I have rechecked counts and order reviews against the latest data.');
+  button(panel,'Save Draft',()=>{
+    try{
+      if(fingerprint()!==before||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0)throw Error('Data changed. Reopen the preview and recheck.');
+      if(stale&&!reviewed.checked)throw Error('Recheck restored draft first.');
+      localStorage.setItem(draftKey,JSON.stringify({schema:1,...capture(),fingerprint:before,savedAt:new Date().toISOString()}));
+      stale=false;acknowledge.hidden=true;draftNote.textContent='Draft saved on this device.';
+    }catch(e){draftNote.textContent=e.message}
+  });
+  button(panel,'Clear Draft',()=>{if(window.confirm('Clear saved draft and current inputs?')){localStorage.removeItem(draftKey);afkOpenReconciliationPreview()}});
+
   const message=add(panel,'p','','text-xs font-bold text-rose-700');
   const compute=()=>{
     out.replaceChildren();message.textContent='';
     try{
       if(fingerprint()!==before||hasConfigDraft||hasPendingStockChanges()||pendingCloudActionCount>0)throw Error('App data changed. Close and reopen the preview, then recount if needed.');
+      if(stale&&!reviewed.checked)throw Error('Recheck restored draft first.');
       const actual=Object.fromEntries(Object.entries(physical).map(([id,x])=>[id,x.value]));
       const values=Object.fromEntries(Object.entries(reviews).map(([id,r])=>[id,{status:r.select.value,remaining:Object.fromEntries(Object.entries(r.remaining).map(([k,x])=>[k,x.value]))}]));
       const result=afkReconciliationPlan(snap,active,actual,values);
       add(out,'h4','3. Proposed available balance (not saved)','font-bold text-xs');
       for(const r of result){const box=add(out,'div',undefined,'border rounded-lg p-2');add(box,'p',r.name,'font-bold text-xs');add(box,'p',`Physical: ${r.physical} · Reserved: ${r.reserved} · Available: ${r.available} ${r.unit}`,'text-xs');add(box,'p',`Current system: ${r.system??'Unconfirmed'} · Adjustment: ${r.variance??'Review required'}`,'text-xs');if(r.shortage)add(box,'p',`Shortage: ${r.shortage} ${r.unit}`,'text-xs font-bold text-rose-700')}
+      add(out,'p',pendingRows===null?'Pending receipt check not completed.':pendingRows.length?'Pending receipts exist; review them first.':'Outstanding purchase check complete.','text-xs text-amber-800');
       add(out,'p','Preview only. No stock values have been written. Reconciliation commit and transaction protection are not yet enabled in LIVE.','text-xs text-amber-800');
     }catch(e){message.textContent=e.message}
   };
