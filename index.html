@@ -825,9 +825,11 @@
         </div>
 
         <div class="rounded-xl border border-emerald-200 p-3 space-y-2 bg-emerald-50/40">
-          <button type="button" onclick="afkOpenReconciliationPreview()" class="w-full rounded-xl bg-emerald-800 text-white font-bold text-xs p-3">Stock Reconciliation (Preview)</button>
-          <p class="text-[10px] text-stone-600">Save your physical count, check pending receipts and preview adjustments. No LIVE stock writes.</p>
+          <button type="button" onclick="afkOpenReconciliationPreview()" class="w-full rounded-xl bg-emerald-800 text-white font-bold text-xs p-3">Inventory Clean Start</button>
+          <p class="text-[10px] text-stone-600">Optional physical recount. Existing order and purchase history is retained. Nothing changes until you confirm.</p>
           <section id="afk-reconcile-panel" hidden class="space-y-3"></section>
+          <button type="button" onclick="afkOpenRestockPlanner()" class="w-full rounded-xl border border-stone-300 bg-white text-stone-900 font-bold text-xs p-3">Restock Planner</button>
+          <section id="afk-restock-panel" hidden class="space-y-3"></section>
         </div>
 
         <!-- 3 Clean KPI Boxes -->
@@ -2003,7 +2005,7 @@
       if (Array.isArray(localCopy.ingredients)) {
         localCopy.ingredients = localCopy.ingredients.map(item => {
           const cloudItem = cloudById.get(String(item.id));
-          return cloudItem ? Object.assign({}, item, { stock: cloudItem.stock == null ? null : Number(cloudItem.stock), stockModel:cloudItem.stockModel,physical:cloudItem.physical,reserved:cloudItem.reserved,available:cloudItem.available,shortage:cloudItem.shortage }) : item;
+          return cloudItem ? Object.assign({}, item, { stock: cloudItem.stock == null ? null : Number(cloudItem.stock), stockModel:cloudItem.stockModel,physical:cloudItem.physical,reserved:undefined,available:undefined,shortage:undefined }) : item;
         });
       }
       return localCopy;
@@ -2131,6 +2133,7 @@
     async function flushPendingStockChanges() {
       if (isFlushingPendingStock) return false;
       if (!hasPendingStockChanges()) return true;
+      if(afkReconIsActive()){lastStockSyncError='Legacy stock changes need manual review; never replay against the physical ledger.';return false;}
       if (!config.scriptUrl || !config.pin || navigator.onLine === false) return false;
       isFlushingPendingStock = true;
       cloudMutationEpoch++;
@@ -2279,10 +2282,11 @@
       let sourceConfig = publishedConfig;
       if (config.scriptUrl && config.pin) {
         try {
-          const response = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}`, { cache: 'no-store' });
+          const response = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&reconClientVersion=3`, { cache: 'no-store' });
           const json = await response.json();
           if (json.ok && json.data?.config) {
             sourceConfig = json.data.config;
+            afkReconHandleMeta(json.reconciliation);
             rememberPublishedConfig(sourceConfig);
             rememberCloudSync(json.version, json.serverTime);
           }
@@ -2743,7 +2747,7 @@
         btn.disabled = true;
         lbl.textContent = 'Verifying PIN & syncing...';
         try {
-          const res = await fetch(`${targetUrl}?pin=${encodeURIComponent(enteredPin)}`, { cache: 'no-store' });
+          const res = await fetch(`${targetUrl}?pin=${encodeURIComponent(enteredPin)}&reconClientVersion=3`, { cache: 'no-store' });
           const json = await res.json();
           if (!json.ok) {
             showToast(json.message || 'Incorrect PIN or connection failed.', true);
@@ -2770,6 +2774,7 @@
           config.scriptUrl = targetUrl;
           config.pin = enteredPin;
           config.isConfigured = true;
+          afkReconHandleMeta(json.reconciliation);
           rememberCloudSync(json.version, json.serverTime);
           saveLocalConfig();
           sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
@@ -2878,8 +2883,8 @@
         const meta = getCloudSyncMeta();
         const requestMutationEpoch = cloudMutationEpoch;
         const since = !forceFull && meta.version ? `&since=${encodeURIComponent(meta.version)}` : '';
-        const full = forceFull ? '&full=1' : '';
-        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&reconClientVersion=2`, { cache: 'no-store' });
+        const full = forceFull || !afkPhysicalStockMode() ? '&full=1' : '';
+        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&reconClientVersion=3`, { cache: 'no-store' });
         const json = await res.json();
         // A write may have completed while this GET was in flight. Discard the
         // older snapshot and perform a fresh check after writes have settled.
@@ -2934,7 +2939,7 @@
 
     async function pushCloudAction(payload) {
       if (!config.scriptUrl) return null;
-      const readinessOnly = payload?.action === 'reconCapability';
+      const readinessOnly = ['reconCapability','restockPlan','cleanSource','cleanPreview','reconSource','reconPreview','reconHistory'].includes(payload?.action);
       if (readinessOnly && hasPendingStockChanges()) return {ok:false,error:'PENDING_STOCK_SYNC_FAILED',message:'Finish pending stock sync first.'};
       if (!['updateStock', 'saveConfig', 'saveIngredient'].includes(payload?.action) && hasPendingStockChanges()) {
         const flushed = await flushPendingStockChanges();
@@ -2949,7 +2954,7 @@
       const readinessController=readinessOnly ? new AbortController() : null;
       try {
         if(readinessController) readinessTimer=setTimeout(()=>readinessController.abort(),15000);
-        const fullPayload = Object.assign({ pin: config.pin, reconClientVersion: 2 }, payload);
+        const fullPayload = Object.assign({ pin: config.pin, reconClientVersion: 3 }, payload);
         if (['saveIngredient','reconAdjust'].includes(payload.action)) {
           fullPayload.expectedVersion = payload.expectedVersion || getCloudSyncMeta().version;
           fullPayload.requestId = payload.requestId || afkReconRequestId();
@@ -3045,7 +3050,7 @@
       btn.textContent = 'Testing...';
       btn.disabled = true;
       try {
-        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}`);
+        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&reconClientVersion=3`);
         const json = await res.json();
         if (json.ok) showToast('Cloud connection and PIN verified successfully. Ready to sync.');
         else showToast(json.message || 'PIN does not match the value in Code.gs.', true);
@@ -4129,12 +4134,13 @@
       const ord = orders.find(o => o.id === orderId);
       if (!ord) return;
       if(afkPhysicalStockMode()){
-        if(!confirm('Confirm this order has been produced? Remaining reserved ingredients will now be deducted from physical stock.'))return;
+        if(!confirm('Confirm this order has been produced? Ingredients not yet accounted for will be deducted once.'))return;
         const res=await pushCloudAction({action:'markOrderDone',orderId,expectedUpdatedAt:ord.updatedAt||''});
         if(res?.ok){renderDashboardAll();showToast('Order completed; actual remaining recipe consumed.');}
         else{showToast(res?.message||res?.error||'Completion not confirmed.',true);await syncFromCloud(true,true);}
         return;
       }
+      if(!afkPhysicalStockMode()){showToast('Sync the V3 backend first.',true);return;}
       ord.status = 'Completed';
       localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
       renderDashboardAll();
@@ -4269,7 +4275,7 @@
       showToast('Inventory CSV downloaded successfully.');
     }
 
-    function afAvailableStock(i){return i.stockModel===2?Number(i.available):Number(i.stock||0);}
+    function afAvailableStock(i){return Number(i.stock||0);} // V3: physical stock only
     function renderHomeLowStockNotifications() {
       const card = document.getElementById('home-low-stock-card');
       if (!card) return;
@@ -4346,7 +4352,7 @@
                 </span>
                 <div class="min-w-0">
                   <div class="text-[11px] font-extrabold text-stone-800 truncate">${itemName}</div>
-                  <div class="text-[9px] text-stone-400 mt-0.5">${category} · ${ing.stockModel===2&&ing.shortage>0?'Shortage: '+ing.shortage+' '+unit:isOut?'No available stock':'Restock required'}</div>
+                  <div class="text-[9px] text-stone-400 mt-0.5">${category} · ${isOut?'Out of stock':'Restock required'}</div>
                 </div>
               </div>
               <div class="text-right shrink-0">
@@ -4438,7 +4444,7 @@
         const isOut = curStock <= 0;
         const isLow = curStock <= lowAlert;
         const isWarn = !isLow && curStock <= lowAlert * 1.5;
-        const statusText = ing.stockModel===2&&ing.shortage>0?'Stock shortage':unconfirmedStock ? 'Balance not confirmed' : (isOut ? 'Out of stock' : (isLow ? 'Restock required' : (isWarn ? 'Low stock warning' : 'Stock sufficient')));
+        const statusText = unconfirmedStock ? 'Balance not confirmed' : (isOut ? 'Out of stock' : (isLow ? 'Restock required' : (isWarn ? 'Low stock warning' : 'Stock sufficient')));
         const barColor = isLow ? 'bg-rose-500' : (isWarn ? 'bg-amber-500' : 'bg-emerald-500');
         const categoryIcon = ing.category === 'Pembungkusan' ? 'package' : (ing.category === 'Perisa & Topping' ? 'droplet' : 'wheat');
         const statusClass = unconfirmedStock ? 'bg-amber-100 text-amber-900' : (isOut ? 'bg-rose-100 text-rose-700' : (isLow ? 'bg-rose-50 text-rose-700' : (isWarn ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700')));
@@ -4461,11 +4467,10 @@
               </div>
               <div class="text-right shrink-0">
                 <div class="text-sm font-mono-num font-extrabold ${isLow ? 'text-rose-700' : 'text-stone-900'}">${unconfirmedStock ? 'Not set' : curStock.toLocaleString('en-US', { maximumFractionDigits: 2 })} <span class="text-[10px]">${getUnitDisplayLabel(ing.unit)}</span></div>
-                <div class="text-[10px] text-stone-400">${ing.stockModel===2?'Available stock':pct+'% of target'}</div>
+                <div class="text-[10px] text-stone-400">Current stock</div>
               </div>
             </div>
 
-            ${ing.stockModel===2?`<div class="grid grid-cols-2 gap-2 text-xs rounded-xl bg-stone-50 p-2"><div>Physical <b>${ing.physical}</b></div><div>Reserved <b>${ing.reserved}</b></div><div>Available <b>${ing.available}</b></div><div class="${ing.shortage>0?'text-rose-700':''}">Shortage <b>${ing.shortage}</b></div></div>`:''}
             <div class="space-y-1.5">
               <div class="w-full h-2.5 bg-stone-100 rounded-full overflow-hidden">
                 <div class="h-full ${barColor} rounded-full transition-all duration-300" style="width: ${pct}%"></div>
@@ -4504,7 +4509,7 @@
         openStockModal(idx);
         return;
       }
-      if (typeof afkReconIsActive === 'function' && afkReconIsActive()) {
+      if (afkPhysicalStockMode()) {
         if (!config.scriptUrl || !config.pin || navigator.onLine === false) { showToast('Cloud connection required for reconciled stock.', true); return; }
         const key = 'AFK_RECON_ADJUST_PENDING:'+config.scriptUrl;
         if (window.afkReconAdjustBusy) return;
@@ -4524,6 +4529,7 @@
         }catch(e){showToast('Adjustment uncertain: '+e.message,true);}finally{window.afkReconAdjustBusy=false;}
         return;
       }
+      if(!afkPhysicalStockMode()){showToast('Sync V3 and confirm opening stock first.',true);return;}
       ingredient.stock = Math.max(0, Number(ingredient.stock) + delta);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
       renderStockList();
@@ -4608,6 +4614,7 @@
         else{showToast(res?.message||res?.error||'Physical stock not confirmed. Sync and review.',true);await syncFromCloud(true,true);}
         return;
       }
+      if(!afkPhysicalStockMode()){showToast('Sync V3 and confirm opening stock first.',true);return;}
       let stockSnapshot = null;
       let definitionChanged = true;
       let editedIngredientId = '';
@@ -5087,7 +5094,7 @@
         const idx = orders.findIndex(o => o.id === editingOrderId);
         if (idx !== -1) {
           const oldOrder = orders[idx];
-          if(!afkPhysicalStockMode())applyStockDeltaForOrder(oldOrder, +1);
+          if(!afkPhysicalStockMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync the V3 backend and confirm Inventory Clean Start first.',true);return;}
 
           const paidAmt = paidAmtEntered;
 
@@ -5101,7 +5108,7 @@
 
           if(afkPhysicalStockMode()){
             const res=await pushCloudAction({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
-            if(res?.ok){closeOrderModal();renderDashboardAll();showToast('Order and reservations updated.');}
+            if(res?.ok){closeOrderModal();renderDashboardAll();showToast('Order updated. Stock is deducted only on completion.');}
             else{showToast(res?.message||res?.error||'Order update not confirmed. Check cloud.',true);await syncFromCloud(true,true);}
             btn.disabled=false;btn.textContent='Save Order';return;
           }
@@ -5148,10 +5155,11 @@
             if(!confirm('An earlier order save is uncertain. Retry that exact order ('+saved.id+') rather than create a duplicate?')){btn.disabled=false;btn.textContent='Save Order';return;}
           }else{saved=newOrd;localStorage.setItem(key,JSON.stringify(saved));}
           const res=await pushCloudAction({action:'createOrder',order:saved});
-          if(res?.ok){localStorage.removeItem(key);closeOrderModal();renderDashboardAll();showToast('Order saved and materials reserved.');}
+          if(res?.ok){localStorage.removeItem(key);closeOrderModal();renderDashboardAll();showToast('Order saved. Current stock unchanged.');}
           else{showToast(res?.message||res?.error||'Order save not confirmed. Retry the same order.',true);await syncFromCloud(true,true);}
           btn.disabled=false;btn.textContent='Save Order';return;
         }
+        if(!afkPhysicalStockMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync the V3 backend and confirm Inventory Clean Start first.',true);return;}
         orders.push(newOrd);
         localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
         applyStockDeltaForOrder(newOrd, -1);
@@ -5183,15 +5191,16 @@
       const idx = orders.findIndex(o => o.id === orderId);
       if (idx === -1) return;
       const target = orders[idx];
-      const ok = confirm(`Delete order for ${target.customer} (${getOrderDisplaySummary(target)})?\n\n${afkPhysicalStockMode()?'Only outstanding reservations will be released. Do not cancel an already produced order.':'Ingredient quantities for this order will be restored automatically.'}`);
+      const ok = confirm(`Delete order for ${target.customer} (${getOrderDisplaySummary(target)})?\n\n${afkPhysicalStockMode()?'Stock will not change. Only cancel an order that has not been produced.':'Ingredient quantities for this order will be restored automatically.'}`);
       if (!ok) return;
 
       if(afkPhysicalStockMode()){
         const res=await pushCloudAction({action:'deleteOrder',orderId:target.id,expectedUpdatedAt:target.updatedAt||''});
-        if(res?.ok){renderDashboardAll();showToast('Order cancelled; reservation released. Physical stock unchanged.');}
+        if(res?.ok){renderDashboardAll();showToast('Order cancelled. Current stock unchanged.');}
         else{showToast(res?.message||res?.error||'Deletion not confirmed.',true);await syncFromCloud(true,true);}
         return;
       }
+      if(!afkPhysicalStockMode()){showToast('Sync the V3 backend first.',true);return;}
       applyStockDeltaForOrder(target, +1);
 
       orders.splice(idx, 1);
@@ -5951,6 +5960,6 @@
     }
 
   </script>
-  <script src="stock-reconciliation-preview.js?v=5-test"></script>
+  <script src="stock-reconciliation-preview.js?v=6-v3"></script>
 </body>
 </html>
