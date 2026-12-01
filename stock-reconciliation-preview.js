@@ -16,7 +16,7 @@ function afkReconciliationPlan(ingredients, active, actual, reviews){
     for(const [id,q] of Object.entries(usage)){const v=number(q);if(!byId.has(id))throw Error('Unknown ingredient: '+id);byId.get(id).reserved+=v;total+=v}
     if(!total)throw Error('No remaining usage for '+o.id+'; select Already made if applicable.');
   }
-  return rows.map(r=>({...r,reserved:round(r.reserved),available:round(r.physical-r.reserved),variance:r.system===null?null:round(r.physical-r.reserved-r.system),shortage:Math.max(0,round(r.reserved-r.physical))}));
+  return rows.map(r=>({...r,reserved:round(r.reserved),available:Math.max(0,round(r.physical-r.reserved)),variance:r.system===null?null:round(r.physical-r.system),shortage:Math.max(0,round(r.reserved-r.physical))}));
 }
 function afkPendingReceiptCheck(data){
   if(!data||!['purchases','items','receipts'].every(k=>Array.isArray(data[k])))throw Error('Purchase data unavailable');
@@ -37,8 +37,10 @@ function afkReconHandleMeta(meta){
   if(!meta||typeof meta.active!=='boolean')return;
   const key='AFK_RECON_ACTIVE:'+config.scriptUrl;
   if(meta.active)localStorage.setItem(key,'1');else localStorage.removeItem(key);
+  if(meta.stockModel===2)localStorage.setItem('AFK_STOCK_MODEL:'+config.scriptUrl,'2');else localStorage.removeItem('AFK_STOCK_MODEL:'+config.scriptUrl);
 }
 function afkReconIsActive(){return localStorage.getItem('AFK_RECON_ACTIVE:'+config.scriptUrl)==='1';}
+function afkPhysicalStockMode(){return afkReconIsActive()&&localStorage.getItem('AFK_STOCK_MODEL:'+config.scriptUrl)==='2';}
 function afkReconRequestId(){return 'RECON_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,12);}
 
 function afkOpenReconciliationPreview(){
@@ -78,6 +80,7 @@ function afkOpenReconciliationPreview(){
       }
       if(typeof r.active!=='boolean'||typeof r.ready!=='boolean'){serverNote.textContent='Backend returned an incompatible response. Apps Script deployment must be checked.';return;}
       afkReconHandleMeta(r);
+      if(r.stockModel!==2){serverNote.textContent='This TEST client requires Stock Model 2 backend.';return;}
       if(!r.ready){serverNote.textContent='Backend connected, but reconciliation is not enabled. Save Draft remains available.';return;}
       serverNote.textContent=r.active?'Reconciliation already applied.':'Backend ready. Server Preview is enabled.';
       if(serverPreviewButton)serverPreviewButton.disabled=!!r.active;
@@ -186,7 +189,7 @@ function afkOpenReconciliationPreview(){
       const actual=Object.fromEntries(Object.entries(physical).map(([id,x])=>[id,x.value]));
       const values=Object.fromEntries(Object.entries(reviews).map(([id,r])=>[id,{status:r.select.value,remaining:Object.fromEntries(Object.entries(r.remaining).map(([k,x])=>[k,x.value]))}]));
       const result=afkReconciliationPlan(snap,active,actual,values);
-      add(out,'h4','3. Proposed available balance (not saved)','font-bold text-xs');
+      add(out,'h4','3. Proposed physical and reserved balances (not saved)','font-bold text-xs');
       for(const r of result){const box=add(out,'div',undefined,'border rounded-lg p-2');add(box,'p',r.name,'font-bold text-xs');add(box,'p',`Physical: ${r.physical} · Reserved: ${r.reserved} · Available: ${r.available} ${r.unit}`,'text-xs');add(box,'p',`Current system: ${r.system??'Unconfirmed'} · Adjustment: ${r.variance??'Review required'}`,'text-xs');if(r.shortage)add(box,'p',`Shortage: ${r.shortage} ${r.unit}`,'text-xs font-bold text-rose-700')}
       add(out,'p',pendingRows===null?'Pending receipt check not completed.':pendingRows.length?'Pending receipts exist; review them first.':'Outstanding purchase check complete.','text-xs text-amber-800');
       add(out,'p','Local estimate only. Use Server Preview for final validation and application if enabled.','text-xs text-amber-800');
@@ -207,8 +210,10 @@ function afkOpenReconciliationPreview(){
       out.replaceChildren();add(out,'h4','Server-validated balances','font-bold text-xs');
       for(const b of result.balances||[]){add(out,'p',b.name+' · physical '+b.physical+' · reserved '+b.reserved+' · available '+b.available+' '+b.unit,'text-xs')}
       for(const p of result.pending||[])add(out,'p','Outstanding: '+p.name+' · '+p.remaining+' '+p.unit,'text-xs text-amber-800');
-      if(!result.canApply)throw Error('Shortage detected. Resolve before applying.');
-      prepared={token:src.token,draft,pendingAcknowledged:(result.pending||[]).map(x=>x.id),requestId:afkReconRequestId()};
+      if(result.stockModel!==2||!result.canApply)throw Error('Server preview not valid for Stock Model 2.');
+      const shortages=(result.balances||[]).filter(b=>b.shortage>0);
+      if(shortages.length){const warning=add(out,'div',undefined,'border border-rose-300 rounded-xl p-2 space-y-1');add(warning,'p','Shortage — restock needed (does not block reconciliation)','font-bold text-xs text-rose-700');for(const b of shortages)add(warning,'p',b.name+' · '+b.shortage+' '+b.unit,'text-xs text-rose-700');}
+      prepared={token:src.token,draft,pendingAcknowledged:(result.pending||[]).map(x=>x.id),requestId:afkReconRequestId(),hasShortage:shortages.length>0};
       apply.disabled=false;
     }catch(e){message.textContent=e.message}finally{serverPreview.disabled=false}
   });
@@ -216,8 +221,9 @@ function afkOpenReconciliationPreview(){
   const apply=button(panel,'Confirm & Apply Reconciliation',async()=>{
     if(!prepared||fingerprint()!==before||JSON.stringify(capture())!==JSON.stringify(prepared.draft)){message.textContent='Run Server Preview again.';apply.disabled=true;return;}
     if(prepared.pendingAcknowledged.length&&!window.confirm('Confirm ALL outstanding purchase quantities have NOT physically arrived. If already received, record Receive Item first and recount.'))return;
-    if(!window.confirm('Apply the verified opening balance once? A before-balance backup and order tracking will be recorded.'))return;
-    const payload={action:'reconApply',...prepared,confirm:true};
+    if(prepared.hasShortage&&!window.confirm('Confirm actual physical counts even though some future orders are not fully covered. Shortages will be recorded as restock requirements.'))return;
+    if(!window.confirm('Apply the verified physical opening balance once? A before-balance backup and order tracking will be recorded.'))return;
+    const payload={action:'reconApply',...prepared,confirm:true,shortageAcknowledged:prepared.hasShortage};
     try{localStorage.setItem(applyKey,JSON.stringify(payload));apply.disabled=true;const r=await pushCloudAction(payload);
       if(!r?.ok)throw Error(r?.message||r?.error||'Confirmation uncertain. Use Check / Retry previous application.');
       localStorage.removeItem(applyKey);localStorage.removeItem(draftKey);afkReconHandleMeta(r.reconciliation||{active:true});await syncFromCloud(true,true);afkOpenReconciliationPreview();
