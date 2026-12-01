@@ -894,7 +894,8 @@
           <input id="af-purchase-search" type="search" oninput="afRenderPurchases()" placeholder="Search purchase, supplier, item..." class="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl p-2 text-xs" />
           <button type="button" onclick="afLoadPurchases(true)" class="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-bold">Refresh</button>
         </div>
-        <div class="grid grid-cols-2 gap-2"><select id="af-history-status" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="all">All Statuses</option><option value="Ordered">Ordered</option><option value="Partially Received">Partially Received</option><option value="Fully Received">Fully Received</option><option value="Closed Short">Closed Short</option><option value="Cancelled">Cancelled</option></select><select id="af-history-date" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="all">All Purchase Dates</option><option value="today">Today</option><option value="7days">Last 7 Days</option><option value="month">This Month</option></select></div>
+        <div class="grid grid-cols-2 gap-2"><select id="af-history-status" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="all">All Statuses</option><option value="Ordered">Ordered</option><option value="Partially Received">Partially Received</option><option value="Fully Received">Fully Received</option><option value="Closed Short">Closed Short</option><option value="Cancelled">Cancelled</option></select><select id="af-history-date" aria-label="Purchase date and history filter" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="latest3" selected>Latest 3 Purchases</option><option value="latest5">Latest 5 Purchases</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="7days">Last 7 Days</option><option value="month">This Month</option><option value="all">All Purchase Dates</option></select></div>
+        <div class="flex items-center justify-between gap-2"><p id="af-purchase-view-summary" role="status" aria-live="polite" class="text-[11px] text-stone-500"></p><button type="button" onclick="afShowAllPurchases()" class="shrink-0 text-xs font-bold underline text-stone-700">View all</button><button type="button" onclick="afResetPurchaseView()" class="shrink-0 text-xs font-bold underline text-stone-700">Reset</button></div>
         <div id="af-purchase-list" class="space-y-2 text-xs text-stone-600">Open Inventory to load purchases.</div>
         <p class="text-[10px] text-stone-500">Receipts are stored privately in Google Drive; opening the Drive file requires permission to the file.</p>
       </section>
@@ -5606,20 +5607,40 @@
       if(p.status==='Cancelled'||p.status==='Closed Short')return p.status;
       return pending<=0?'Fully Received':totalR>0?'Partially Received':'Ordered';
     }
-    function afRenderPurchases(){
-      const dest=document.getElementById('af-purchase-list');if(!dest)return;
-      const query=(document.getElementById('af-purchase-search')?.value||'').trim().toLowerCase();
-      const purchases=[...(afPurchaseData.purchases||[])].sort((a,b)=>afPurchDate(b.date).localeCompare(afPurchDate(a.date)));
-      const today=getTodayISO(),from7=(()=>{const d=new Date(today+'T12:00:00');d.setDate(d.getDate()-6);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');})();
-      const statusFilter=document.getElementById('af-history-status')?.value||'all',dateFilter=document.getElementById('af-history-date')?.value||'all';
-      const result=purchases.filter(p=>{
-        const date=afPurchDate(p.date);
-        const matchesSearch=[p.supplier,p.date,p.id,p.channel,...afPurchaseData.items.filter(i=>i.purchaseId===p.id).map(i=>i.name)].join(' ').toLowerCase().includes(query);
-        const matchesStatus=statusFilter==='all'||afPurchaseStatus(p)===statusFilter;
-        const matchesDate=dateFilter==='all'||(Boolean(date)&&(dateFilter==='today'&&date===today||dateFilter==='7days'&&date>=from7&&date<=today||dateFilter==='month'&&date.slice(0,7)===today.slice(0,7)));
+    function afShowAllPurchases(){
+      document.getElementById('af-history-date').value='all';afRenderPurchases();
+    }
+    function afResetPurchaseView(){
+      document.getElementById('af-history-date').value='latest3';
+      document.getElementById('af-history-status').value='all';
+      document.getElementById('af-purchase-search').value='';afRenderPurchases();
+    }
+    function afPurchaseView(data,{query='',statusFilter='all',dateFilter='latest3',today},dateOf,statusOf){
+      const day=(offset)=>{const d=new Date(today+'T12:00:00');d.setDate(d.getDate()+offset);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
+      const from7=day(-6),yesterday=day(-1),q=query.trim().toLowerCase();
+      const purchases=(data.purchases||[]).map((p,index)=>({p,index})).sort((a,b)=>dateOf(b.p.date).localeCompare(dateOf(a.p.date))||b.index-a.index).map(x=>x.p);
+      const recentLimit=dateFilter==='latest3'?3:dateFilter==='latest5'?5:0;
+      const matches=purchases.filter(p=>{
+        const date=dateOf(p.date);
+        const matchesSearch=[p.supplier,p.date,p.id,p.channel,...(data.items||[]).filter(i=>i.purchaseId===p.id).map(i=>i.name)].join(' ').toLowerCase().includes(q);
+        const matchesStatus=statusFilter==='all'||statusOf(p)===statusFilter;
+        const matchesDate=recentLimit>0||dateFilter==='all'||(Boolean(date)&&(dateFilter==='today'&&date===today||dateFilter==='yesterday'&&date===yesterday||dateFilter==='7days'&&date>=from7&&date<=today||dateFilter==='month'&&date.slice(0,7)===today.slice(0,7)));
         return matchesSearch&&matchesStatus&&matchesDate;
       });
-      if(!result.length){dest.innerHTML='<p class="text-xs text-stone-500">No purchases recorded yet.</p>';return;}
+      // Search and explicit status filters must find older records too.
+      const result=recentLimit&&!q&&statusFilter==='all'?matches.slice(0,recentLimit):matches;
+      const visibleIds=new Set(result.map(p=>p.id));
+      const hiddenPending=purchases.filter(p=>!visibleIds.has(p.id)&&['Ordered','Partially Received'].includes(statusOf(p))).length;
+      return {result,matched:matches.length,total:purchases.length,hiddenPending};
+    }
+    function afRenderPurchases(){
+      const dest=document.getElementById('af-purchase-list');if(!dest)return;
+      const query=document.getElementById('af-purchase-search')?.value||'';
+      const statusFilter=document.getElementById('af-history-status')?.value||'all',dateFilter=document.getElementById('af-history-date')?.value||'latest3';
+      const view=afPurchaseView(afPurchaseData,{query,statusFilter,dateFilter,today:getTodayISO()},afPurchDate,afPurchaseStatus);
+      const result=view.result,summary=document.getElementById('af-purchase-view-summary');
+      if(summary)summary.textContent='Showing '+result.length+' of '+view.total+' purchases'+(view.hiddenPending?' · '+view.hiddenPending+' pending outside this view':'')+'.';
+      if(!result.length){dest.innerHTML='<p class="text-xs text-stone-500">'+(view.total?'No purchases match these filters. Try View all or Reset.':'No purchases recorded yet.')+'</p>';return;}
       dest.innerHTML=result.map(p=>{
         const its=afPurchaseData.items.filter(x=>x.purchaseId===p.id),status=afPurchaseStatus(p);
         const receiptLinks=(afPurchaseData.attachments||[]).filter(x=>x.purchaseId===p.id).map(f=>`<a class="underline text-amber-700" rel="noopener" target="_blank" href="https://drive.google.com/file/d/${encodeURIComponent(f.fileId)}/view">${afE(f.name)}</a>`).join(' · ');
