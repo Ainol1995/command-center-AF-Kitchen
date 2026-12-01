@@ -57,7 +57,6 @@ function afkOpenReconciliationPreview(){
   const serverNote=add(serverBox,'p','Backend readiness not checked.','text-xs font-semibold');
   let serverPreviewButton=null;
   const alreadyActive=afkReconIsActive();
-  let fillExistingReviews=null;
   const readHistory=async()=>{
     const result=await pushCloudAction({action:'reconHistory'});
     if(!result?.ok)throw Error(result?.message||result?.error||'History unavailable');
@@ -175,7 +174,7 @@ function afkOpenReconciliationPreview(){
     try{
       const src=await pushCloudAction({action:'cleanSource'});
       if(!src?.ok)throw Error(src?.message||src?.error||'Review unavailable');
-      if(fingerprint()!==before)throw Error('Sync and reopen first.');
+      if(fingerprint()!==before||String(src.version)!==String(getCloudSyncMeta().version))throw Error('Sync and reopen first.');
       for(const [id,r] of Object.entries(src.reviews||{}))if(reviews[id]&&!reviews[id].select.value){
         reviews[id].select.value=r.status;reviews[id].select.dispatchEvent(new Event('change'));
         for(const [k,q] of Object.entries(r.remaining||{}))if(reviews[id].remaining[k])reviews[id].remaining[k].value=q;
@@ -206,7 +205,8 @@ function afkOpenReconciliationPreview(){
       if(stale&&!reviewed.checked)throw Error('Recheck restored draft first.');
       const actual=Object.fromEntries(Object.entries(physical).map(([id,x])=>[id,x.value]));
       const values=Object.fromEntries(Object.entries(reviews).map(([id,r])=>[id,{status:r.select.value,remaining:Object.fromEntries(Object.entries(r.remaining).map(([k,x])=>[k,x.value]))}]));
-      const result=afkReconciliationPlan(snap,active,actual,values);
+      const result=snap.map(i=>{const v=actual[i.id];if(v==null||String(v).trim()===''||!Number.isFinite(Number(v))||Number(v)<0)throw Error('Enter physical count for '+i.name);return {name:i.name,unit:i.unit,physical:Number(v),system:i.stock,variance:i.stock==null?null:Math.round((Number(v)-Number(i.stock))*1e6)/1e6};});
+      if(Object.values(values).some(r=>!['unmade','made','partial'].includes(r.status)))throw Error('Review every active order.');
       add(out,'h4','3. Proposed physical counts (not saved)','font-bold text-xs');
       for(const r of result){const box=add(out,'div',undefined,'border rounded-lg p-2');add(box,'p',r.name,'font-bold text-xs');add(box,'p',`New current stock: ${r.physical} ${r.unit}`,'text-xs');add(box,'p',`Current system: ${r.system??'Unconfirmed'} · Adjustment: ${r.variance??'Review required'}`,'text-xs');}
       add(out,'p',pendingRows===null?'Pending receipt check not completed.':pendingRows.length?'Pending receipts exist; review them first.':'Outstanding purchase check complete.','text-xs text-amber-800');
@@ -221,10 +221,10 @@ function afkOpenReconciliationPreview(){
       const draft=capture();
       const src=await pushCloudAction({action:alreadyActive?'cleanSource':'reconSource'});
       if(!src?.ok)throw Error(src?.message||src?.error||'Backend not enabled.');
-      if(fingerprint()!==before){await syncFromCloud(true,true);throw Error('Cloud data changed; reopen and recheck.')}
+      if(fingerprint()!==before||String(src.version)!==String(getCloudSyncMeta().version)){await syncFromCloud(true,true);throw Error('Cloud data changed; reopen and recheck.')}
       const result=await pushCloudAction({action:alreadyActive?'cleanPreview':'reconPreview',token:src.token,draft});
       if(!result?.ok)throw Error(result?.message||result?.error||'Server preview failed');
-      if(fingerprint()!==before||JSON.stringify(capture())!==JSON.stringify(draft))throw Error('Draft changed during preview.');
+      if(fingerprint()!==before||String(result.version)!==String(src.version)||JSON.stringify(capture())!==JSON.stringify(draft))throw Error('Draft or source changed during preview.');
       out.replaceChildren();add(out,'h4','Server-validated balances','font-bold text-xs');
       for(const b of result.balances||[]){add(out,'p',b.name+' · Current '+b.system+' → '+b.physical+' '+b.unit,'text-xs')}
       for(const p of result.pending||[])add(out,'p','Outstanding: '+p.name+' · '+p.remaining+' '+p.unit,'text-xs text-amber-800');
