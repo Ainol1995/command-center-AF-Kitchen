@@ -2133,6 +2133,7 @@
     async function flushPendingStockChanges() {
       if (isFlushingPendingStock) return false;
       if (!hasPendingStockChanges()) return true;
+      if(afkReconIsActive()){lastStockSyncError='Legacy stock changes need manual review; never replay against the physical ledger.';return false;}
       if (!config.scriptUrl || !config.pin || navigator.onLine === false) return false;
       isFlushingPendingStock = true;
       cloudMutationEpoch++;
@@ -2281,10 +2282,11 @@
       let sourceConfig = publishedConfig;
       if (config.scriptUrl && config.pin) {
         try {
-          const response = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}`, { cache: 'no-store' });
+          const response = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&reconClientVersion=3`, { cache: 'no-store' });
           const json = await response.json();
           if (json.ok && json.data?.config) {
             sourceConfig = json.data.config;
+            afkReconHandleMeta(json.reconciliation);
             rememberPublishedConfig(sourceConfig);
             rememberCloudSync(json.version, json.serverTime);
           }
@@ -2745,7 +2747,7 @@
         btn.disabled = true;
         lbl.textContent = 'Verifying PIN & syncing...';
         try {
-          const res = await fetch(`${targetUrl}?pin=${encodeURIComponent(enteredPin)}`, { cache: 'no-store' });
+          const res = await fetch(`${targetUrl}?pin=${encodeURIComponent(enteredPin)}&reconClientVersion=3`, { cache: 'no-store' });
           const json = await res.json();
           if (!json.ok) {
             showToast(json.message || 'Incorrect PIN or connection failed.', true);
@@ -2772,6 +2774,7 @@
           config.scriptUrl = targetUrl;
           config.pin = enteredPin;
           config.isConfigured = true;
+          afkReconHandleMeta(json.reconciliation);
           rememberCloudSync(json.version, json.serverTime);
           saveLocalConfig();
           sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
@@ -2880,7 +2883,7 @@
         const meta = getCloudSyncMeta();
         const requestMutationEpoch = cloudMutationEpoch;
         const since = !forceFull && meta.version ? `&since=${encodeURIComponent(meta.version)}` : '';
-        const full = forceFull ? '&full=1' : '';
+        const full = forceFull || !afkPhysicalStockMode() ? '&full=1' : '';
         const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&reconClientVersion=3`, { cache: 'no-store' });
         const json = await res.json();
         // A write may have completed while this GET was in flight. Discard the
@@ -3047,7 +3050,7 @@
       btn.textContent = 'Testing...';
       btn.disabled = true;
       try {
-        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}`);
+        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&reconClientVersion=3`);
         const json = await res.json();
         if (json.ok) showToast('Cloud connection and PIN verified successfully. Ready to sync.');
         else showToast(json.message || 'PIN does not match the value in Code.gs.', true);
@@ -4506,7 +4509,7 @@
         openStockModal(idx);
         return;
       }
-      if (typeof afkReconIsActive === 'function' && afkReconIsActive()) {
+      if (afkPhysicalStockMode()) {
         if (!config.scriptUrl || !config.pin || navigator.onLine === false) { showToast('Cloud connection required for reconciled stock.', true); return; }
         const key = 'AFK_RECON_ADJUST_PENDING:'+config.scriptUrl;
         if (window.afkReconAdjustBusy) return;
@@ -4526,6 +4529,7 @@
         }catch(e){showToast('Adjustment uncertain: '+e.message,true);}finally{window.afkReconAdjustBusy=false;}
         return;
       }
+      if(!afkPhysicalStockMode()){showToast('Sync V3 and confirm opening stock first.',true);return;}
       ingredient.stock = Math.max(0, Number(ingredient.stock) + delta);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
       renderStockList();
@@ -4610,6 +4614,7 @@
         else{showToast(res?.message||res?.error||'Physical stock not confirmed. Sync and review.',true);await syncFromCloud(true,true);}
         return;
       }
+      if(!afkPhysicalStockMode()){showToast('Sync V3 and confirm opening stock first.',true);return;}
       let stockSnapshot = null;
       let definitionChanged = true;
       let editedIngredientId = '';
