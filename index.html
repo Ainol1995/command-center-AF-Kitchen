@@ -4128,6 +4128,13 @@
     async function markOrderDone(orderId) {
       const ord = orders.find(o => o.id === orderId);
       if (!ord) return;
+      if(afkPhysicalStockMode()){
+        if(!confirm('Confirm this order has been produced? Remaining reserved ingredients will now be deducted from physical stock.'))return;
+        const res=await pushCloudAction({action:'markOrderDone',orderId,expectedUpdatedAt:ord.updatedAt||''});
+        if(res?.ok){renderDashboardAll();showToast('Order completed; actual remaining recipe consumed.');}
+        else{showToast(res?.message||res?.error||'Completion not confirmed.',true);await syncFromCloud(true,true);}
+        return;
+      }
       ord.status = 'Completed';
       localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
       renderDashboardAll();
