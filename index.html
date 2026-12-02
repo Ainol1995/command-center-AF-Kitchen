@@ -509,7 +509,8 @@
     <!-- ========================================================= -->
     <!-- TAB 1: UTAMA                                              -->
     <!-- ========================================================= -->
-    <section id="tab-utama" class="dash-tab space-y-4 animate-in">
+    <section id="af-fast-queue-panel" hidden class="card-soft rounded-xl p-3 mb-3 space-y-2"></section>
+      <section id="tab-utama" class="dash-tab space-y-4 animate-in">
       <div id="next-order-container"></div>
 
       <!-- 2x2 Summary & Profit Grid — INDEPENDENT DATE FILTER PER CARD -->
@@ -1585,7 +1586,8 @@
     </div>
   </div>
 
-  <script>
+  <script src="fast-order-v5.js?v=1"></script>
+<script>
     const STORAGE_KEY = 'cloud_command_center_config_v2';
     const ORDERS_KEY = 'cloud_command_center_orders_v2';
     const SESSION_UNLOCK_KEY = 'cloud_command_center_unlocked_v2';
@@ -2857,7 +2859,7 @@
         const hhmm = formatLastSynced(meta) || `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
         dot.className = 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0';
         txt.textContent = labelText || `Cloud checked ${hhmm}`;
-        txt.title = meta.lastSyncedAt ? `Last cloud check: ${new Date(meta.lastSyncedAt).toLocaleString()}. Automatic update checks run every 15 seconds while this app is open.` : 'Cloud connected. Automatic update checks run every 15 seconds while this app is open.';
+        txt.title = meta.lastSyncedAt ? `Last cloud check: ${new Date(meta.lastSyncedAt).toLocaleString()}. Automatic update checks run every 30 seconds while this app is open.` : 'Cloud connected. Automatic update checks run every 30 seconds while this app is open.';
       } else {
         dot.className = 'w-2 h-2 rounded-full bg-amber-500 shrink-0';
         txt.textContent = labelText || 'Local Mode';
@@ -2937,6 +2939,7 @@
         isSyncing = false;
         if (spin) spin.classList.remove('animate-spin');
         scheduleDeferredCloudSync();
+        if(afFastList().some(r=>r.state==='pending'))afFastSchedule();
       }
     }
 
@@ -2980,6 +2983,7 @@
         const json = await res.json();
         if(readinessOnly){if(json.ok&&json.version&&String(json.version)!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;return json;} // read-only never acknowledges an unseen full snapshot
         if (json.ok) {
+          if(payload.fastOrderVersion===5)return json; // queue owns canonical delta and version commit
           if (typeof afkReconHandleMeta === 'function') afkReconHandleMeta(json.reconciliation);
           if(json.data?.config&&Array.isArray(json.data.orders))rememberCloudSync(json.version,json.serverTime);
           else if(String(json.version||'')!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;
@@ -3044,12 +3048,13 @@
     }
 
     function startAutoSync() {
+      afFastSchedule();
       if (autoSyncTimer) window.clearInterval(autoSyncTimer);
       autoSyncTimer = window.setInterval(() => {
         const unlocked = sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1';
         const dashboardVisible = !document.getElementById('dashboard-view')?.classList.contains('hidden');
         if (document.visibilityState === 'visible' && dashboardVisible && unlocked && config.scriptUrl && navigator.onLine !== false && !isSyncing && pendingCloudActionCount === 0) {
-          syncFromCloud(true, false);
+          if(afFastList().some(r=>r.state!=='failed'))afFastSchedule();else syncFromCloud(true, false);
         }
       }, AUTO_SYNC_INTERVAL_MS);
     }
@@ -3586,6 +3591,7 @@
     function renderDashboardAll() {
       normalizeOrderStatuses();
       updateConfigDraftStatus();
+      afFastRenderQueue();
       // Hidden tabs render on navigation; do not rebuild the entire dashboard after every save.
       if (!document.getElementById('tab-utama').classList.contains('hidden')) {renderHome();renderHomeLowStockNotifications();}
       if (!document.getElementById('tab-kalendar').classList.contains('hidden')) renderCalendar();
@@ -3595,6 +3601,7 @@
     }
 
     function renderHome() {
+      if(!afFastOverlayDepth)return afFastRender(()=>renderHome());
       renderNextOrderCard();
       renderHomeKpis();
       renderDailyIngredientEstimate();
@@ -3724,6 +3731,7 @@
     }
 
     function renderDailyIngredientEstimate() {
+      if(!afFastOverlayDepth)return afFastRender(()=>renderDailyIngredientEstimate());
       const summary = document.getElementById('daily-estimate-summary');
       const list = document.getElementById('daily-estimate-ingredients');
       const week = document.getElementById('daily-estimate-week');
@@ -3790,6 +3798,7 @@
       const disc = Number(o.discountAmount || 0);
 
       let html = `<div class="flex items-center gap-1 flex-wrap mt-1">`;
+      if(afFastPending(o.id))html+=`<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">Pending / Review</span>`;
       html += payM === 'Cash'
         ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">Cash</span>`
         : `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">Online</span>`;
@@ -3849,6 +3858,7 @@
     }
 
     function renderNextOrderCard() {
+      if(!afFastOverlayDepth)return afFastRender(()=>renderNextOrderCard());
       const groups = getOpenOrderGroups();
       const nextCard = document.getElementById('next-order-container');
       if (!nextCard) return;
@@ -3937,6 +3947,7 @@
     }
 
     function renderHomeKpis() {
+      if(!afFastOverlayDepth)return afFastRender(()=>renderHomeKpis());
       const activeSubset = filterOrdersBySpec(orders, kpiFilters.active);
       const activeOnly = activeSubset.filter(o => o.status === 'Active');
       const activeUnits = activeOnly.reduce((s, o) => s + getOrderTotalUnits(o), 0);
@@ -3995,6 +4006,7 @@
     }
 
     function renderOrdersSection() {
+      if(!afFastOverlayDepth)return afFastRender(()=>renderOrdersSection());
       const listEl = document.getElementById('orders-list');
       const footerEl = document.getElementById('orders-list-footer');
       const badgeEl = document.getElementById('orders-count-badge');
@@ -4135,23 +4147,16 @@
     }
 
     async function markOrderPaid(orderId) {
-      const ord = orders.find(o => o.id === orderId);
-      if (!ord) return;
-      ord.paidAmount = ord.total;
-      ord.paymentStatus = 'Paid';
-      localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-      renderHome();
-      showToast('Outstanding balance marked as paid!');
-      if (config.scriptUrl) {
-        await pushCloudAction({ action: 'markOrderPaid', orderId });
-        renderDashboardAll();
-      }
+      const ord=orders.find(o=>o.id===orderId);
+      if(!ord||!afFastGuardOrder(orderId))return;
+      afFastSubmit({action:'markOrderPaid',orderId,expectedUpdatedAt:ord.updatedAt||''});
     }
 
     async function markOrderDone(orderId) {
       const ord = orders.find(o => o.id === orderId);
-      if (!ord) return;
+      if (!ord||!afFastGuardOrder(orderId)) return;
       if(afkPhysicalStockMode()){
+        if(afFastList().length){showToast('Finish outstanding order sync before completing production.',true);return;}
         if(!confirm('Confirm this order has been produced? Ingredients not yet accounted for will be deducted once.'))return;
         const res=await pushCloudAction({action:'markOrderDone',orderId,expectedUpdatedAt:ord.updatedAt||''});
         if(res?.ok){renderDashboardAll();showToast('Order completed; actual remaining recipe consumed.');}
@@ -4181,6 +4186,7 @@
     }
 
     function renderCalendar() {
+      if(!afFastOverlayDepth)return afFastRender(()=>renderCalendar());
       const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
       document.getElementById('cal-month-title').textContent = `${monthNames[calMonth]} ${calYear}`;
 
@@ -4814,7 +4820,9 @@
     }
 
     function openOrderModal(orderId = null) {
+      if(orderId&&!afFastGuardOrder(orderId))return;
       editingOrderId = orderId;
+      window.afFastEditVersion=orderId?(orders.find(o=>o.id===orderId)?.updatedAt||''):'';
       modalSizeId = config.sizes[0]?.id || '';
       modalFlavours = config.flavours[0] ? [config.flavours[0].name] : [];
       modalAddons = [];
@@ -5125,6 +5133,7 @@
         const idx = orders.findIndex(o => o.id === editingOrderId);
         if (idx !== -1) {
           const oldOrder = orders[idx];
+          if(!afFastGuardOrder(oldOrder.id)||String(oldOrder.updatedAt||'')!==String(window.afFastEditVersion||'')){btn.disabled=false;btn.textContent='Save Order';showToast('Order changed while editing. Reopen latest order.',true);return;}
           if(!afkPhysicalStockMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync the V3 backend and confirm Inventory Clean Start first.',true);return;}
 
           const paidAmt = paidAmtEntered;
@@ -5138,6 +5147,8 @@
           });
 
           if(afkPhysicalStockMode()){
+            if(updatedOrder.status===oldOrder.status){afFastSubmit({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});btn.disabled=false;btn.textContent='Save Order';return;}
+            if(afFastList().length){showToast('Finish outstanding order sync before changing production status.',true);btn.disabled=false;btn.textContent='Save Order';return;}
             const res=await pushCloudAction({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
             if(res?.ok){closeOrderModal();renderDashboardAll();showToast('Order updated. Stock is deducted only on completion.');}
             else{showToast(res?.message||res?.error||'Order update not confirmed. Check cloud.',true);await syncFromCloud(true,true);}
@@ -5181,6 +5192,7 @@
 
         if(afkPhysicalStockMode()){
           const key='AFK_V2_CREATE_PENDING:'+config.scriptUrl;
+          if(!localStorage.getItem(key)){afFastSubmit({action:'createOrder',order:newOrd});btn.disabled=false;btn.textContent='Save Order';return;}
           let saved;try{saved=JSON.parse(localStorage.getItem(key)||'null');}catch(e){showToast('Pending order requires review.',true);btn.disabled=false;btn.textContent='Save Order';return;}
           if(saved){
             if(!confirm('An earlier order save is uncertain. Retry that exact order ('+saved.id+') rather than create a duplicate?')){btn.disabled=false;btn.textContent='Save Order';return;}
@@ -5220,14 +5232,13 @@
       const idx = orders.findIndex(o => o.id === orderId);
       if (idx === -1) return;
       const target = orders[idx];
+      if(!afFastGuardOrder(target.id))return;
       const ok = confirm(`Delete order for ${target.customer} (${getOrderDisplaySummary(target)})?\n\n${afkPhysicalStockMode()?'Stock will not change. Only cancel an order that has not been produced.':'Ingredient quantities for this order will be restored automatically.'}`);
       if (!ok) return;
 
       if(afkPhysicalStockMode()){
-        const res=await pushCloudAction({action:'deleteOrder',orderId:target.id,expectedUpdatedAt:target.updatedAt||''});
-        if(res?.ok){renderDashboardAll();showToast('Order cancelled. Current stock unchanged.');}
-        else{showToast(res?.message||res?.error||'Deletion not confirmed.',true);await syncFromCloud(true,true);}
-        return;
+        if(target.status==='Completed'){showToast('Completed orders cannot be deleted without inventory review.',true);return;}
+        afFastSubmit({action:'deleteOrder',orderId:target.id,expectedUpdatedAt:target.updatedAt||''});return;
       }
       if(!afkPhysicalStockMode()){showToast('Sync the V3 backend first.',true);return;}
       applyStockDeltaForOrder(target, +1);
@@ -5569,13 +5580,15 @@
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1' && config.scriptUrl) {
-        syncFromCloud(true, false);
+        afFastSchedule();
+        if(!afFastList().some(r=>r.state!=='failed'))syncFromCloud(true,false);
       }
     });
 
     window.addEventListener('online', () => {
-      if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1' && config.scriptUrl) syncFromCloud(true, false);
+      if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1' && config.scriptUrl){afFastSchedule();if(!afFastList().length)syncFromCloud(true,false);}
     });
+    window.addEventListener('storage',e=>{if(e.key?.startsWith('AFK_FAST_ORDER_V5:')){renderDashboardAll();afFastSchedule();}});
 
 
     document.addEventListener('input', event => {
