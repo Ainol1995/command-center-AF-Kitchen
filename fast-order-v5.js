@@ -39,7 +39,8 @@ function afFastPending(id){return afFastList().some(r=>String(r.payload.order?.i
 function afFastRender(fn){
   if(afFastOverlayDepth)return fn();
   const base=orders;
-  try{orders=afFastOverlay(base,afFastList());afFastOverlayDepth++;return fn();}
+  let queue;try{queue=afFastList();}catch(e){queue=[];}
+  try{orders=afFastOverlay(base,queue);afFastOverlayDepth++;return fn();}
   finally{afFastOverlayDepth=0;orders=base;}
 }
 function afFastCanUse(){return !!(config.scriptUrl&&config.pin&&afkPhysicalStockMode()&&sessionStorage.getItem(SESSION_UNLOCK_KEY)==='1');}
@@ -65,7 +66,7 @@ function afFastRenderQueue(){
   if(!list.length)return;
   const add=(parent,tag,msg,cls)=>{const el=document.createElement(tag);el.textContent=msg;if(cls)el.className=cls;parent.appendChild(el);return el;};
   add(panel,'p','Order Sync Queue · '+list.length+' outstanding','text-xs font-bold');
-  add(panel,'p','Pending orders are saved on this device, not yet confirmed by cloud. Do not clear app data.','text-[10px] text-stone-600');
+  add(panel,'p','Pending orders and Home estimates are provisional. Analytics uses confirmed orders. Do not clear app data.','text-[10px] text-stone-600');
   for(const r of list){
     const row=add(panel,'div','','border-t pt-2 space-y-1');
     const p=r.payload,orderId=p.order?.id||p.orderId;
@@ -87,23 +88,28 @@ async function afFastDrain(){
     try{
       const store=afFastStore();
       for(const r of store.list()){
-        if(config.scriptUrl!==url||!afFastCanUse()||navigator.onLine===false||document.visibilityState!=='visible')break;
+        if(config.scriptUrl!==url||!afFastCanUse()||navigator.onLine===false||document.visibilityState!=='visible'||afPerfWriteBusy||isSyncing||pendingCloudActionCount>0)break;
         if(r.state==='failed')continue;
         const current=store.list().find(x=>x.id===r.id);if(!current||current.state==='failed')continue;
-        const req={...current.payload,baseVersion:getCloudSyncMeta().version};
+        const baseVersion=getCloudSyncMeta().version,baseSnapshot=localStorage.getItem(ORDERS_KEY);
+        const req={...current.payload,baseVersion:!syncRefreshNeeded&&baseSnapshot===JSON.stringify(orders)?baseVersion:''};
         // Do not acknowledge an uncertain write until the exact operation is verified.
         store.put({...current,state:'uncertain',attempts:(current.attempts||0)+1,message:'Checking cloud'});
         const res=await pushCloudAction(req);
         if(config.scriptUrl!==url)break;
         if(res?.ok&&res.fastDelta){
-          const next=afFastApplyDelta(orders,res.fastDelta);
-          // Canonical snapshot must be durable before removal of the queued request.
+          const currentVersion=getCloudSyncMeta().version,persisted=localStorage.getItem(ORDERS_KEY);
+          const newer=Number(currentVersion)>Number(res.version);
+          const unchanged=baseSnapshot===persisted&&String(currentVersion)===String(baseVersion);
+          // Never regress a newer snapshot written by another tab; request a full refresh.
+          const canonical=persisted?JSON.parse(persisted):orders;
+          const next=newer?canonical:afFastApplyDelta(canonical,res.fastDelta);
           localStorage.setItem(ORDERS_KEY,JSON.stringify(next));orders=next;
-          if(!res.fastDelta.needsFullSync&&String(res.fastDelta.baseVersion)===String(getCloudSyncMeta().version))rememberCloudSync(res.version,res.serverTime);
+          if(!newer&&unchanged&&req.baseVersion&&!res.fastDelta.needsFullSync&&String(res.fastDelta.baseVersion)===String(baseVersion))rememberCloudSync(res.version,res.serverTime);
           else syncRefreshNeeded=true;
           store.remove(r.id);renderDashboardAll();showToast('Order cloud synced.');
         }else{
-          const definitive=['CONFLICT','FAST_COMPLETION_SERVER_REQUIRED'].includes(res?.error);
+          const definitive=['CONFLICT','FAST_COMPLETION_SERVER_REQUIRED','FAST_REJECTED'].includes(res?.error);
           store.put({...current,state:definitive?'failed':'uncertain',attempts:(current.attempts||0)+1,message:res?.message||res?.error||'Cloud response not confirmed'});
           renderDashboardAll();
           if(!definitive)break;
