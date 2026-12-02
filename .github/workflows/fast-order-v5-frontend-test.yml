@@ -1,0 +1,17 @@
+name: AF Kitchen Fast Order V5 frontend TEST
+on:
+  push:
+    branches: [test/fast-order-v5]
+    paths: ['index.html','fast-order-v5.js','stock-reconciliation-preview.js','tests/fast-order-v5.cjs','.github/workflows/fast-order-v5-frontend-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: node tests/fast-order-v5.cjs
