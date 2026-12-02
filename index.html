@@ -1574,7 +1574,7 @@
       </div>
 
       <div class="space-y-2 pt-1">
-        <button type="button" onclick="saveStockModal()" class="w-full bg-stone-900 hover:bg-stone-800 text-white font-extrabold text-sm py-3 rounded-xl shadow-md">
+        <button type="button" id="af-perf-save-stock" onclick="saveStockModal()" class="w-full bg-stone-900 hover:bg-stone-800 text-white font-extrabold text-sm py-3 rounded-xl shadow-md">
           Save Inventory Details
         </button>
         <button type="button" id="btn-delete-stock-item" onclick="deleteStockModalItem()" class="hidden w-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs py-2.5 rounded-xl flex items-center justify-center gap-1.5">
@@ -1594,7 +1594,7 @@
     const CLOUD_SYNC_META_KEY = 'af_kitchen_cloud_sync_meta_v1';
     const PENDING_STOCK_KEY = 'af_kitchen_pending_stock_changes_v1';
     const SETUP_STEP_KEY = 'af_kitchen_setup_last_step_v1';
-    const AUTO_SYNC_INTERVAL_MS = 15000;
+    const AUTO_SYNC_INTERVAL_MS = 30000; // V4: fewer idle polling collisions
 
     function getTodayISO() {
       const d = new Date();
@@ -2937,9 +2937,15 @@
       }
     }
 
+    // Device-local timings only: no PIN, customer names, or payloads recorded.
+    const afPerfTimings=[];
+    function afPerfRecord(action,elapsed){afPerfTimings.push({action:String(action||''),ms:Math.round(elapsed),at:new Date().toISOString()});if(afPerfTimings.length>50)afPerfTimings.shift();}
+    function afPerfDiagnostics(){return afPerfTimings.map(x=>({...x}));}
     async function pushCloudAction(payload) {
       if (!config.scriptUrl) return null;
-      const readinessOnly = ['reconCapability','restockPlan','cleanSource','cleanPreview','reconSource','reconPreview','reconHistory'].includes(payload?.action);
+      const readinessOnly = ['reconCapability','restockPlan','cleanSource','cleanPreview','reconSource','reconPreview','reconHistory','purchaseList'].includes(payload?.action);
+      const started=performance.now();
+      if(!readinessOnly&&pendingCloudActionCount>0)return {ok:false,error:'BUSY',message:'Another cloud operation is running. Retry after it finishes.'};
       if (readinessOnly && hasPendingStockChanges()) return {ok:false,error:'PENDING_STOCK_SYNC_FAILED',message:'Finish pending stock sync first.'};
       if (!['updateStock', 'saveConfig', 'saveIngredient'].includes(payload?.action) && hasPendingStockChanges()) {
         const flushed = await flushPendingStockChanges();
@@ -2951,9 +2957,9 @@
       if (spin) spin.classList.add('animate-spin');
 
       let readinessTimer=null;
-      const readinessController=readinessOnly ? new AbortController() : null;
+      const readinessController=new AbortController();
       try {
-        if(readinessController) readinessTimer=setTimeout(()=>readinessController.abort(),15000);
+        readinessTimer=setTimeout(()=>readinessController.abort(),readinessOnly?20000:45000);
         const fullPayload = Object.assign({ pin: config.pin, reconClientVersion: 3 }, payload);
         if (['saveIngredient','reconAdjust'].includes(payload.action)) {
           fullPayload.expectedVersion = payload.expectedVersion || getCloudSyncMeta().version;
@@ -2966,10 +2972,11 @@
           ...(readinessController?{signal:readinessController.signal}:{})
         });
         const json = await res.json();
-        if(readinessOnly)return json; // capability check must not acknowledge a new data version
+        if(readinessOnly){if(json.ok&&json.version&&String(json.version)!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;return json;} // read-only never acknowledges an unseen full snapshot
         if (json.ok) {
           if (typeof afkReconHandleMeta === 'function') afkReconHandleMeta(json.reconciliation);
-          rememberCloudSync(json.version, json.serverTime);
+          if(json.data?.config&&Array.isArray(json.data.orders))rememberCloudSync(json.version,json.serverTime);
+          else if(String(json.version||'')!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;
           if (json.orderUpdatedAt && ['createOrder', 'editOrder', 'markOrderPaid', 'markOrderDone'].includes(payload.action)) {
             const targetId = payload.order?.id || payload.orderId;
             const localOrder = orders.find(order => String(order.id) === String(targetId));
@@ -2983,12 +2990,13 @@
             if (json.data.config) {
               const savedUrl = config.scriptUrl;
               const savedPin = config.pin;
+              const priorAppearance=JSON.stringify(config.appearance||{});
               rememberPublishedConfig(json.data.config);
               if (hasConfigDraft) config = mergeCloudStockIntoLocalDraft(config, json.data.config);
               else config = mergeCloudConfigForThisDevice(json.data.config, savedUrl, savedPin);
               ensureFlavourRulesByTarget(config);
               config.appearance = Object.assign({}, getDefaultAppearance(), config.appearance || {});
-              applyAppearanceSettings(config.appearance);
+              if(JSON.stringify(config.appearance)!==priorAppearance)applyAppearanceSettings(config.appearance);
               saveLocalConfig();
             }
             if (Array.isArray(json.data.orders)) {
@@ -3005,10 +3013,11 @@
         }
         return json;
       } catch (err) {
-        if(!readinessOnly)updateSyncHeaderBadge(false, 'Offline (Saved Locally)');
-        return { ok: false, error: 'NETWORK_ERROR', message: String(err.message || err) };
+        if(!readinessOnly){updateSyncHeaderBadge(false, 'Save not confirmed');syncRefreshNeeded=true;}
+        return {ok:false,error:'NETWORK_ERROR',message:readinessController.signal.aborted?'Cloud response timed out. Save may have committed; sync and retry the same transaction.':String(err.message||err)};
       } finally {
         if(readinessTimer!==null)clearTimeout(readinessTimer);
+        afPerfRecord(payload.action,performance.now()-started);
         pendingCloudActionCount = Math.max(0, pendingCloudActionCount - 1);
         if (spin) spin.classList.remove('animate-spin');
         scheduleDeferredCloudSync();
@@ -3558,6 +3567,7 @@
           ? 'flex flex-col items-center gap-0.5 text-amber-600 font-bold'
           : 'flex flex-col items-center gap-0.5 text-stone-400 font-semibold';
       });
+      if (tabName === 'utama') {renderHome();renderHomeLowStockNotifications();}
       if (tabName === 'kalendar') renderCalendar();
       if (tabName === 'stok') renderStockList();
       if (tabName === 'stok') afLoadPurchases(true);
@@ -3569,9 +3579,10 @@
     function renderDashboardAll() {
       normalizeOrderStatuses();
       updateConfigDraftStatus();
-      renderHome();
-      renderCalendar();
-      renderStockList();
+      // Hidden tabs render on navigation; do not rebuild the entire dashboard after every save.
+      if (!document.getElementById('tab-utama').classList.contains('hidden')) {renderHome();renderHomeLowStockNotifications();}
+      if (!document.getElementById('tab-kalendar').classList.contains('hidden')) renderCalendar();
+      if (!document.getElementById('tab-stok').classList.contains('hidden')) renderStockList();
       if (!document.getElementById('tab-analisis').classList.contains('hidden')) renderAnalytics();
       if (window.lucide) lucide.createIcons();
     }
@@ -4607,11 +4618,24 @@
       };
 
       if(typeof afkPhysicalStockMode==='function'&&afkPhysicalStockMode()){
-        const existing=editingStockIndex===null?null:config.ingredients[editingStockIndex];
-        const id=existing?.id||'ing_'+Date.now();
-        const res=await pushCloudAction({action:'saveIngredient',expectedStock:existing?.stock??null,ingredient:{id,...itemData}});
+        if(window.afPerfIngredientBusy)return;
+        window.afPerfIngredientBusy=true;
+        const button=document.getElementById('af-perf-save-stock'),label=button?.textContent;
+        if(button){button.disabled=true;button.textContent='Saving...';}
+        try{
+        const existing=editingStockIndex===null?null:config.ingredients[editingStockIndex],key='AFK_V4_INGREDIENT_PENDING:'+config.scriptUrl;
+        let payload=JSON.parse(localStorage.getItem(key)||'null');
+        if(payload){
+          if(!confirm('An earlier ingredient save is uncertain. Retry its exact saved values ('+payload.ingredient.name+')?'))return;
+        }else{
+          payload={action:'saveIngredient',requestId:afkReconRequestId(),expectedVersion:getCloudSyncMeta().version,expectedStock:existing?.stock??null,ingredient:{id:existing?.id||'ing_'+Date.now(),...itemData}};
+          localStorage.setItem(key,JSON.stringify(payload));
+        }
+        const res=await pushCloudAction(payload);
+        if(res?.ok||res?.error==='CONFLICT')localStorage.removeItem(key);
         if(res?.ok){closeStockModal();renderDashboardAll();showToast('Physical stock saved.');}
         else{showToast(res?.message||res?.error||'Physical stock not confirmed. Sync and review.',true);await syncFromCloud(true,true);}
+        }catch(e){showToast('Ingredient save not confirmed: '+e.message,true);}finally{window.afPerfIngredientBusy=false;if(button){button.disabled=false;button.textContent=label;}}
         return;
       }
       if(!afkPhysicalStockMode()){showToast('Sync V3 and confirm opening stock first.',true);return;}
@@ -5169,9 +5193,7 @@
         if (config.scriptUrl) {
           const res = await pushCloudAction({ action: 'createOrder', order: newOrd, stockDeltas: getOrderStockDeltas(newOrd, -1) });
           if (res && res.ok) {
-            showToast(res.calendarCreated
-              ? 'Order saved, inventory updated and Calendar reminder created!'
-              : 'Order saved to Google Sheets and inventory updated!');
+            showToast('Order saved to Google Sheets and inventory updated!');
             renderDashboardAll();
           } else showToast(`Order saved locally only: ${res?.message || res?.error || 'Cloud not reachable'}. Please verify before continuing.`, true);
         } else showToast('Order saved and ingredient quantities deducted from inventory!');
