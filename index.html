@@ -2868,6 +2868,8 @@
     async function syncFromCloud(silent = false, forceFull = false) {
       if (!config.scriptUrl || !config.pin || isSyncing || pendingCloudActionCount > 0) return;
       isSyncing = true;
+      const syncStarted=performance.now(),syncController=new AbortController();
+      const syncTimer=setTimeout(()=>syncController.abort(),25000);
       const spin = document.getElementById('sync-spin-icon');
       if (spin) spin.classList.add('animate-spin');
 
@@ -2884,7 +2886,7 @@
         const requestMutationEpoch = cloudMutationEpoch;
         const since = !forceFull && meta.version ? `&since=${encodeURIComponent(meta.version)}` : '';
         const full = forceFull || !afkPhysicalStockMode() ? '&full=1' : '';
-        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&reconClientVersion=3`, { cache: 'no-store' });
+        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&reconClientVersion=3`, { cache:'no-store',signal:syncController.signal });
         const json = await res.json();
         // A write may have completed while this GET was in flight. Discard the
         // older snapshot and perform a fresh check after writes have settled.
@@ -2931,6 +2933,7 @@
         updateSyncHeaderBadge(false, 'Offline (Local Mode)');
         if (!silent) showToast('Cloud connection interrupted.', true);
       } finally {
+        clearTimeout(syncTimer);afPerfRecord('cloudSync',performance.now()-syncStarted);
         isSyncing = false;
         if (spin) spin.classList.remove('animate-spin');
         scheduleDeferredCloudSync();
@@ -2939,18 +2942,21 @@
 
     // Device-local timings only: no PIN, customer names, or payloads recorded.
     const afPerfTimings=[];
+    let afPerfWriteBusy=false;
     function afPerfRecord(action,elapsed){afPerfTimings.push({action:String(action||''),ms:Math.round(elapsed),at:new Date().toISOString()});if(afPerfTimings.length>50)afPerfTimings.shift();}
     function afPerfDiagnostics(){return afPerfTimings.map(x=>({...x}));}
     async function pushCloudAction(payload) {
       if (!config.scriptUrl) return null;
       const readinessOnly = ['reconCapability','restockPlan','cleanSource','cleanPreview','reconSource','reconPreview','reconHistory','purchaseList'].includes(payload?.action);
       const started=performance.now();
-      if(!readinessOnly&&pendingCloudActionCount>0)return {ok:false,error:'BUSY',message:'Another cloud operation is running. Retry after it finishes.'};
+      if(!readinessOnly&&afPerfWriteBusy)return {ok:false,error:'BUSY',message:'Another cloud operation is running. Retry after it finishes.'};
       if (readinessOnly && hasPendingStockChanges()) return {ok:false,error:'PENDING_STOCK_SYNC_FAILED',message:'Finish pending stock sync first.'};
       if (!['updateStock', 'saveConfig', 'saveIngredient'].includes(payload?.action) && hasPendingStockChanges()) {
         const flushed = await flushPendingStockChanges();
         if (!flushed) return { ok: false, error: 'PENDING_STOCK_SYNC_FAILED', message: 'Pending inventory changes could not be synced first.' };
       }
+      if(!readinessOnly&&afPerfWriteBusy)return {ok:false,error:'BUSY',message:'Another save is running. Retry after it finishes.'};
+      if(!readinessOnly)afPerfWriteBusy=true;
       const spin = document.getElementById('sync-spin-icon');
       cloudMutationEpoch++;
       pendingCloudActionCount++;
@@ -3018,6 +3024,7 @@
       } finally {
         if(readinessTimer!==null)clearTimeout(readinessTimer);
         afPerfRecord(payload.action,performance.now()-started);
+        if(!readinessOnly)afPerfWriteBusy=false;
         pendingCloudActionCount = Math.max(0, pendingCloudActionCount - 1);
         if (spin) spin.classList.remove('animate-spin');
         scheduleDeferredCloudSync();
