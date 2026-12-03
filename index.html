@@ -824,14 +824,6 @@
           Some stock balances have not been confirmed. Use Edit to enter the actual quantity (0 only if really empty). Old JSON balances are never restored automatically.
         </div>
 
-        <div class="rounded-xl border border-emerald-200 p-3 space-y-2 bg-emerald-50/40">
-          <button type="button" onclick="afkOpenReconciliationPreview()" class="w-full rounded-xl bg-emerald-800 text-white font-bold text-xs p-3">Inventory Clean Start</button>
-          <p class="text-[10px] text-stone-600">Optional physical recount. Existing order and purchase history is retained. Nothing changes until you confirm.</p>
-          <section id="afk-reconcile-panel" hidden class="space-y-3"></section>
-          <button type="button" onclick="afkOpenRestockPlanner()" class="w-full rounded-xl border border-stone-300 bg-white text-stone-900 font-bold text-xs p-3">Restock Planner</button>
-          <section id="afk-restock-panel" hidden class="space-y-3"></section>
-        </div>
-
         <!-- 3 Clean KPI Boxes -->
         <div class="grid grid-cols-3 gap-2 text-center">
           <div class="bg-stone-50 border border-stone-200/80 rounded-xl p-2.5">
@@ -2133,7 +2125,7 @@
     async function flushPendingStockChanges() {
       if (isFlushingPendingStock) return false;
       if (!hasPendingStockChanges()) return true;
-      if(afkReconIsActive()){lastStockSyncError='Legacy stock changes need manual review; never replay against the physical ledger.';return false;}
+      if(afBasicMode()){lastStockSyncError='Older unsynced stock changes need review.';return false;}
       if (!config.scriptUrl || !config.pin || navigator.onLine === false) return false;
       isFlushingPendingStock = true;
       cloudMutationEpoch++;
@@ -2282,11 +2274,11 @@
       let sourceConfig = publishedConfig;
       if (config.scriptUrl && config.pin) {
         try {
-          const response = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&reconClientVersion=3`, { cache: 'no-store' });
+          const response = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&basicClientVersion=1`, { cache: 'no-store' });
           const json = await response.json();
           if (json.ok && json.data?.config) {
             sourceConfig = json.data.config;
-            afkReconHandleMeta(json.reconciliation);
+            afBasicHandleMeta(json.basic);
             rememberPublishedConfig(sourceConfig);
             rememberCloudSync(json.version, json.serverTime);
           }
@@ -2747,7 +2739,7 @@
         btn.disabled = true;
         lbl.textContent = 'Verifying PIN & syncing...';
         try {
-          const res = await fetch(`${targetUrl}?pin=${encodeURIComponent(enteredPin)}&reconClientVersion=3`, { cache: 'no-store' });
+          const res = await fetch(`${targetUrl}?pin=${encodeURIComponent(enteredPin)}&basicClientVersion=1`, { cache: 'no-store' });
           const json = await res.json();
           if (!json.ok) {
             showToast(json.message || 'Incorrect PIN or connection failed.', true);
@@ -2774,7 +2766,7 @@
           config.scriptUrl = targetUrl;
           config.pin = enteredPin;
           config.isConfigured = true;
-          afkReconHandleMeta(json.reconciliation);
+          afBasicHandleMeta(json.basic);
           rememberCloudSync(json.version, json.serverTime);
           saveLocalConfig();
           sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
@@ -2885,8 +2877,8 @@
         const meta = getCloudSyncMeta();
         const requestMutationEpoch = cloudMutationEpoch;
         const since = !forceFull && meta.version ? `&since=${encodeURIComponent(meta.version)}` : '';
-        const full = forceFull || !afkPhysicalStockMode() ? '&full=1' : '';
-        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&reconClientVersion=3`, { cache:'no-store',signal:syncController.signal });
+        const full = forceFull || !afBasicMode() ? '&full=1' : '';
+        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&basicClientVersion=1`, { cache:'no-store',signal:syncController.signal });
         const json = await res.json();
         // A write may have completed while this GET was in flight. Discard the
         // older snapshot and perform a fresh check after writes have settled.
@@ -2894,7 +2886,7 @@
           syncRefreshNeeded = true;
           return;
         }
-        if (json.ok && typeof afkReconHandleMeta === 'function') afkReconHandleMeta(json.reconciliation);
+        if (json.ok && typeof afBasicHandleMeta === 'function') afBasicHandleMeta(json.basic);
         if (json.ok && json.changed === false) {
           rememberCloudSync(json.version, json.serverTime);
           if (!silent) showToast('Everything is up to date.');
@@ -2947,7 +2939,7 @@
     function afPerfDiagnostics(){return afPerfTimings.map(x=>({...x}));}
     async function pushCloudAction(payload) {
       if (!config.scriptUrl) return null;
-      const readinessOnly = ['reconCapability','restockPlan','cleanSource','cleanPreview','reconSource','reconPreview','reconHistory','purchaseList'].includes(payload?.action);
+      const readinessOnly = ['purchaseList'].includes(payload?.action);
       const started=performance.now();
       if(!readinessOnly&&afPerfWriteBusy)return {ok:false,error:'BUSY',message:'Another cloud operation is running. Retry after it finishes.'};
       if (readinessOnly && hasPendingStockChanges()) return {ok:false,error:'PENDING_STOCK_SYNC_FAILED',message:'Finish pending stock sync first.'};
@@ -2966,10 +2958,10 @@
       const readinessController=new AbortController();
       try {
         readinessTimer=setTimeout(()=>readinessController.abort(),readinessOnly?20000:45000);
-        const fullPayload = Object.assign({ pin: config.pin, reconClientVersion: 3 }, payload);
+        const fullPayload = Object.assign({ pin: config.pin, basicClientVersion: 1 }, payload);
         if (['saveIngredient','reconAdjust'].includes(payload.action)) {
           fullPayload.expectedVersion = payload.expectedVersion || getCloudSyncMeta().version;
-          fullPayload.requestId = payload.requestId || afkReconRequestId();
+          fullPayload.requestId = payload.requestId || afBasicRequestId();
         }
         const res = await fetch(config.scriptUrl, {
           method: 'POST',
@@ -2980,7 +2972,7 @@
         const json = await res.json();
         if(readinessOnly){if(json.ok&&json.version&&String(json.version)!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;return json;} // read-only never acknowledges an unseen full snapshot
         if (json.ok) {
-          if (typeof afkReconHandleMeta === 'function') afkReconHandleMeta(json.reconciliation);
+          if (typeof afBasicHandleMeta === 'function') afBasicHandleMeta(json.basic);
           if(json.data?.config&&Array.isArray(json.data.orders))rememberCloudSync(json.version,json.serverTime);
           else if(String(json.version||'')!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;
           if (json.orderUpdatedAt && ['createOrder', 'editOrder', 'markOrderPaid', 'markOrderDone'].includes(payload.action)) {
@@ -3066,7 +3058,7 @@
       btn.textContent = 'Testing...';
       btn.disabled = true;
       try {
-        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&reconClientVersion=3`);
+        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}&basicClientVersion=1`);
         const json = await res.json();
         if (json.ok) showToast('Cloud connection and PIN verified successfully. Ready to sync.');
         else showToast(json.message || 'PIN does not match the value in Code.gs.', true);
@@ -4135,30 +4127,24 @@
     }
 
     async function markOrderPaid(orderId) {
-      const ord = orders.find(o => o.id === orderId);
-      if (!ord) return;
-      ord.paidAmount = ord.total;
-      ord.paymentStatus = 'Paid';
-      localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-      renderHome();
-      showToast('Outstanding balance marked as paid!');
-      if (config.scriptUrl) {
-        await pushCloudAction({ action: 'markOrderPaid', orderId });
-        renderDashboardAll();
-      }
+      const ord=orders.find(o=>o.id===orderId);
+      if(!ord||!afBasicMode())return;
+      const res=await pushCloudAction({action:'markOrderPaid',orderId,expectedUpdatedAt:ord.updatedAt||''});
+      if(res?.ok){renderDashboardAll();showToast('Outstanding balance marked as paid!');}
+      else{showToast(res?.message||res?.error||'Payment not confirmed.',true);await syncFromCloud(true,true);}
     }
 
     async function markOrderDone(orderId) {
       const ord = orders.find(o => o.id === orderId);
       if (!ord) return;
-      if(afkPhysicalStockMode()){
+      if(afBasicMode()){
         if(!confirm('Confirm this order has been produced? Ingredients not yet accounted for will be deducted once.'))return;
         const res=await pushCloudAction({action:'markOrderDone',orderId,expectedUpdatedAt:ord.updatedAt||''});
         if(res?.ok){renderDashboardAll();showToast('Order completed; actual remaining recipe consumed.');}
         else{showToast(res?.message||res?.error||'Completion not confirmed.',true);await syncFromCloud(true,true);}
         return;
       }
-      if(!afkPhysicalStockMode()){showToast('Sync the V3 backend first.',true);return;}
+      if(!afBasicMode()){showToast('Sync AF Kitchen Basic first.',true);return;}
       ord.status = 'Completed';
       localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
       renderDashboardAll();
@@ -4527,8 +4513,8 @@
         openStockModal(idx);
         return;
       }
-      if (afkPhysicalStockMode()) {
-        if (!config.scriptUrl || !config.pin || navigator.onLine === false) { showToast('Cloud connection required for reconciled stock.', true); return; }
+      if (afBasicMode()) {
+        if (!config.scriptUrl || !config.pin || navigator.onLine === false) { showToast('Cloud connection required for stock.', true); return; }
         const key = 'AFK_RECON_ADJUST_PENDING:'+config.scriptUrl;
         if (window.afkReconAdjustBusy) return;
         window.afkReconAdjustBusy=true;
@@ -4538,7 +4524,7 @@
             if(payload.ingredientId!==String(ingredient.id)||payload.delta!==Number(delta)){showToast('An earlier stock adjustment is uncertain. Retry the same ingredient and quantity first.',true);return;}
             if(!confirm('Retry the exact previous adjustment? It cannot post twice.'))return;
           }else{
-            payload={action:'reconAdjust',ingredientId:String(ingredient.id),delta:Number(delta),requestId:afkReconRequestId(),expectedVersion:getCloudSyncMeta().version};
+            payload={action:'reconAdjust',ingredientId:String(ingredient.id),delta:Number(delta),requestId:afBasicRequestId(),expectedVersion:getCloudSyncMeta().version};
             localStorage.setItem(key,JSON.stringify(payload));
           }
           const result=await pushCloudAction(payload);
@@ -4547,7 +4533,7 @@
         }catch(e){showToast('Adjustment uncertain: '+e.message,true);}finally{window.afkReconAdjustBusy=false;}
         return;
       }
-      if(!afkPhysicalStockMode()){showToast('Sync V3 and confirm opening stock first.',true);return;}
+      if(!afBasicMode()){showToast('Sync AF Kitchen Basic first.',true);return;}
       ingredient.stock = Math.max(0, Number(ingredient.stock) + delta);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
       renderStockList();
@@ -4624,7 +4610,7 @@
         lowAlert: Math.max(0, parseFloat(document.getElementById('stk-m-alert').value) || 0)
       };
 
-      if(typeof afkPhysicalStockMode==='function'&&afkPhysicalStockMode()){
+      if(typeof afBasicMode==='function'&&afBasicMode()){
         if(window.afPerfIngredientBusy)return;
         window.afPerfIngredientBusy=true;
         const button=document.getElementById('af-perf-save-stock'),label=button?.textContent;
@@ -4635,7 +4621,7 @@
         if(payload){
           if(!confirm('An earlier ingredient save is uncertain. Retry its exact saved values ('+payload.ingredient.name+')?'))return;
         }else{
-          payload={action:'saveIngredient',requestId:afkReconRequestId(),expectedVersion:getCloudSyncMeta().version,expectedStock:existing?.stock??null,ingredient:{id:existing?.id||'ing_'+Date.now(),...itemData}};
+          payload={action:'saveIngredient',requestId:afBasicRequestId(),expectedVersion:getCloudSyncMeta().version,expectedStock:existing?.stock??null,ingredient:{id:existing?.id||'ing_'+Date.now(),...itemData}};
           localStorage.setItem(key,JSON.stringify(payload));
         }
         const res=await pushCloudAction(payload);
@@ -4645,7 +4631,7 @@
         }catch(e){showToast('Ingredient save not confirmed: '+e.message,true);}finally{window.afPerfIngredientBusy=false;if(button){button.disabled=false;button.textContent=label;}}
         return;
       }
-      if(!afkPhysicalStockMode()){showToast('Sync V3 and confirm opening stock first.',true);return;}
+      if(!afBasicMode()){showToast('Sync AF Kitchen Basic first.',true);return;}
       let stockSnapshot = null;
       let definitionChanged = true;
       let editedIngredientId = '';
@@ -5125,7 +5111,7 @@
         const idx = orders.findIndex(o => o.id === editingOrderId);
         if (idx !== -1) {
           const oldOrder = orders[idx];
-          if(!afkPhysicalStockMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync the V3 backend and confirm Inventory Clean Start first.',true);return;}
+          if(!afBasicMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync AF Kitchen Basic first.',true);return;}
 
           const paidAmt = paidAmtEntered;
 
@@ -5137,7 +5123,7 @@
             priceReason, total, paidAmount: paidAmt, paymentStatus: payStatus, status: workStatus
           });
 
-          if(afkPhysicalStockMode()){
+          if(afBasicMode()){
             const res=await pushCloudAction({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
             if(res?.ok){closeOrderModal();renderDashboardAll();showToast('Order updated. Stock is deducted only on completion.');}
             else{showToast(res?.message||res?.error||'Order update not confirmed. Check cloud.',true);await syncFromCloud(true,true);}
@@ -5179,7 +5165,7 @@
           priceReason, total, paidAmount: paidAmtEntered, paymentStatus: payStatus, status: 'Active'
         };
 
-        if(afkPhysicalStockMode()){
+        if(afBasicMode()){
           const key='AFK_V2_CREATE_PENDING:'+config.scriptUrl;
           let saved;try{saved=JSON.parse(localStorage.getItem(key)||'null');}catch(e){showToast('Pending order requires review.',true);btn.disabled=false;btn.textContent='Save Order';return;}
           if(saved){
@@ -5190,7 +5176,7 @@
           else{showToast(res?.message||res?.error||'Order save not confirmed. Retry the same order.',true);await syncFromCloud(true,true);}
           btn.disabled=false;btn.textContent='Save Order';return;
         }
-        if(!afkPhysicalStockMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync the V3 backend and confirm Inventory Clean Start first.',true);return;}
+        if(!afBasicMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync AF Kitchen Basic first.',true);return;}
         orders.push(newOrd);
         localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
         applyStockDeltaForOrder(newOrd, -1);
@@ -5220,16 +5206,16 @@
       const idx = orders.findIndex(o => o.id === orderId);
       if (idx === -1) return;
       const target = orders[idx];
-      const ok = confirm(`Delete order for ${target.customer} (${getOrderDisplaySummary(target)})?\n\n${afkPhysicalStockMode()?'Stock will not change. Only cancel an order that has not been produced.':'Ingredient quantities for this order will be restored automatically.'}`);
+      const ok = confirm(`Delete order for ${target.customer} (${getOrderDisplaySummary(target)})?\n\n${afBasicMode()?'Stock will not change. Only cancel an order that has not been produced.':'Ingredient quantities for this order will be restored automatically.'}`);
       if (!ok) return;
 
-      if(afkPhysicalStockMode()){
+      if(afBasicMode()){
         const res=await pushCloudAction({action:'deleteOrder',orderId:target.id,expectedUpdatedAt:target.updatedAt||''});
         if(res?.ok){renderDashboardAll();showToast('Order cancelled. Current stock unchanged.');}
         else{showToast(res?.message||res?.error||'Deletion not confirmed.',true);await syncFromCloud(true,true);}
         return;
       }
-      if(!afkPhysicalStockMode()){showToast('Sync the V3 backend first.',true);return;}
+      if(!afBasicMode()){showToast('Sync AF Kitchen Basic first.',true);return;}
       applyStockDeltaForOrder(target, +1);
 
       orders.splice(idx, 1);
@@ -5856,7 +5842,7 @@
       const payload={action:afReceivingCorrection?'purchaseCorrect':'purchaseReceive',purchaseId:afReceiveTarget.pid,itemId:afReceiveTarget.iid,movementId:afId('MOV'),qty:afReceivingCorrection?-q:q,date:document.getElementById('af-r-date').value,notes:document.getElementById('af-r-notes').value};
       // Retain the same receiving ID on ambiguous retries, including app restarts.
       const key='AFK_RECEIPT_PENDING:'+config.scriptUrl;
-      if(typeof afkReconIsActive==='function'&&afkReconIsActive()){
+      if(typeof afBasicMode==='function'&&afBasicMode()){
         let saved;try{saved=JSON.parse(localStorage.getItem(key)||'null');}catch(e){showToast('Pending receipt needs review.',true);return;}
         if(saved){const same=['action','purchaseId','itemId','qty','date','notes'].every(k=>saved[k]===payload[k]);if(!same){showToast('Resolve the earlier pending receipt before starting another.',true);return;}payload.movementId=saved.movementId;}
         localStorage.setItem(key,JSON.stringify(payload));
@@ -5989,6 +5975,12 @@
     }
 
   </script>
-  <script src="stock-reconciliation-preview.js?v=6-v3"></script>
+  <script>
+function afBasicHandleMeta(active){
+  if(active===true)localStorage.setItem('AFK_BASIC_ACTIVE:'+config.scriptUrl,'1');
+}
+function afBasicMode(){return !!(config.scriptUrl&&localStorage.getItem('AFK_BASIC_ACTIVE:'+config.scriptUrl)==='1');}
+function afBasicRequestId(){return 'BASIC_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,12);}
+</script>
 </body>
 </html>
