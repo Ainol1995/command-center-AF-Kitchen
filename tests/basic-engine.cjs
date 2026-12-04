@@ -33,4 +33,27 @@ ok(apply({orderDelta:{baseVersion:'11',order:{id:'B',status:'Completed'}},stockV
 ok(ctx.config.ingredients[0].stock===0&&ctx.orders[1].status==='Completed','server-confirmed stock and status');
 ok(apply({orderDelta:{baseVersion:'12',deletedId:'B'},stockValues:[],version:'13'}),'delete delta applied');
 ok(ctx.orders.length===1&&ctx.config.ingredients[0].stock===0,'delete no restoration');
-console.log('PASS Basic Engine frontend checks: '+n);
+const pendingCode=html.slice(html.indexOf('var afLitePendingBusy=false;'),html.indexOf('async function saveOrderFromModal()'));
+const pendingStore=new Map(),events=[],pc=vm.createContext({config:{scriptUrl:'synthetic'},localStorage:{getItem:k=>pendingStore.get(k)||null,setItem:(k,v)=>pendingStore.set(k,v),removeItem:k=>pendingStore.delete(k)},document:{getElementById:()=>null},navigator:{onLine:true},afBasicMode:()=>true,afPerfWriteBusy:false,closeOrderModal:()=>events.push('closed'),showToast:()=>{},renderDashboardAll:()=>{},syncFromCloud:async()=>{},confirm:()=>true,getOrderDisplaySummary:()=>'',pushCloudAction:async p=>{events.push(p.action);return {ok:true};}});
+vm.runInContext(pendingCode,pc);
+(async()=>{
+  const payload={action:'createOrder',order:{id:'S1',customer:'Synthetic',status:'Active'}};
+  ok(pc.afLiteStageOrder(payload),'stage succeeds');
+  ok(events[0]==='closed'&&events[1]==='createOrder','modal closes before request');
+  ok(pc.afLitePending().payload.order.id==='S1','exact ID persisted before acknowledgement');
+  ok(!pc.afLiteStageOrder({...payload,order:{id:'S2'}}),'second save blocked while pending');
+  await new Promise(resolve=>setImmediate(resolve));
+  ok(!pc.afLitePending(),'ack clears pending');
+  pc.pushCloudAction=async()=>({ok:false,error:'NETWORK_ERROR'});
+  ok(pc.afLiteStageOrder({action:'editOrder',order:{id:'S1',notes:'changed'},expectedUpdatedAt:'v1'}),'edit staged');
+  await new Promise(resolve=>setImmediate(resolve));
+  ok(pc.afLitePending().payload.expectedUpdatedAt==='v1','network failure retains exact edit and conflict token');
+  pc.pushCloudAction=async p=>{ok(p.order.id==='S1'&&p.expectedUpdatedAt==='v1','retry preserves exact payload');return {ok:true};};
+  await pc.afLiteSendPending();
+  ok(!pc.afLitePending(),'retry confirmed clears pending');
+  pendingStore.set('AFK_V2_CREATE_PENDING:synthetic',JSON.stringify({id:'OLD',customer:'Synthetic'}));
+  ok(pc.afLitePending().legacy&&pc.afLitePending().payload.order.id==='OLD','legacy pending create recognized');
+  pc.pushCloudAction=async()=>({ok:true});await pc.afLiteSendPending();
+  ok(!pc.afLitePending(),'legacy confirmed retry cleared');
+  console.log('PASS Basic Engine frontend checks: '+n);
+})().catch(e=>{console.error(e);process.exitCode=1;});
