@@ -1,0 +1,19 @@
+name: AF Kitchen cost preview TEST
+on:
+  push:
+    branches: [test/cost-preview-margins]
+  pull_request:
+    paths: ['index.html', 'tests/cost-preview.cjs', '.github/workflows/cost-preview-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: node tests/cost-preview.cjs
+      - run: node tests/basic-engine.cjs
