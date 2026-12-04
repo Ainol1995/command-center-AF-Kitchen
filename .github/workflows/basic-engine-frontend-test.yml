@@ -1,0 +1,17 @@
+name: AF Kitchen Basic Engine frontend TEST
+on:
+  push:
+    branches: [test/basic-engine]
+    paths: ['index.html','stock-reconciliation-preview.js','tests/basic-engine.cjs','.github/workflows/basic-engine-frontend-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: node tests/basic-engine.cjs
