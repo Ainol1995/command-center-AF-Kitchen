@@ -803,6 +803,22 @@
     <!-- TAB 3: STOCK BAHAN (VISUAL INVENTORY & MANAGEMENT)        -->
     <!-- ========================================================= -->
     <section id="tab-stok" class="dash-tab hidden space-y-4 animate-in">
+      <!-- AFK v12.3: Purchase & Receiving; isolated from existing Inventory edit/save -->
+      <section class="card-soft rounded-2xl p-4 space-y-3" id="purchase-management-card">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div><h2 class="text-sm font-extrabold text-stone-900">Purchase &amp; Restock Management</h2><p class="text-[11px] text-stone-500">Record purchases first. Stock increases only after you confirm goods received.</p></div>
+          <button type="button" onclick="afOpenPurchaseModal()" class="bg-stone-900 text-white rounded-xl px-3 py-2 text-xs font-bold">+ Record Purchase</button>
+        </div>
+        <div class="flex gap-2 items-center">
+          <input id="af-purchase-search" type="search" oninput="afRenderPurchases()" placeholder="Search purchase, supplier, item..." class="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl p-2 text-xs" />
+          <button type="button" onclick="afLoadPurchases(true)" class="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-bold">Refresh</button>
+        </div>
+        <div class="grid grid-cols-2 gap-2"><select id="af-history-status" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="all">All Statuses</option><option value="Ordered">Ordered</option><option value="Partially Received">Partially Received</option><option value="Fully Received">Fully Received</option><option value="Closed Short">Closed Short</option><option value="Cancelled">Cancelled</option></select><select id="af-history-date" aria-label="Purchase date and history filter" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="latest3" selected>Latest 3 Purchases</option><option value="latest5">Latest 5 Purchases</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="7days">Last 7 Days</option><option value="month">This Month</option><option value="all">All Purchase Dates</option></select></div>
+        <div class="flex items-center justify-between gap-2"><p id="af-purchase-view-summary" role="status" aria-live="polite" class="text-[11px] text-stone-500"></p><button type="button" onclick="afShowAllPurchases()" class="shrink-0 text-xs font-bold underline text-stone-700">View all</button><button type="button" onclick="afResetPurchaseView()" class="shrink-0 text-xs font-bold underline text-stone-700">Reset</button></div>
+        <div id="af-purchase-list" class="space-y-2 text-xs text-stone-600">Open Inventory to load purchases.</div>
+        <p class="text-[10px] text-stone-500">Receipts are stored privately in Google Drive; opening the Drive file requires permission to the file.</p>
+      </section>
+
       <div class="card-soft rounded-2xl p-4 space-y-3">
         <div class="flex items-center justify-between gap-2">
           <div>
@@ -877,22 +893,6 @@
         </div>
       </div>
 
-
-      <!-- AFK v12.3: Purchase & Receiving; isolated from existing Inventory edit/save -->
-      <section class="card-soft rounded-2xl p-4 space-y-3" id="purchase-management-card">
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div><h2 class="text-sm font-extrabold text-stone-900">Purchase &amp; Restock Management</h2><p class="text-[11px] text-stone-500">Record purchases first. Stock increases only after you confirm goods received.</p></div>
-          <button type="button" onclick="afOpenPurchaseModal()" class="bg-stone-900 text-white rounded-xl px-3 py-2 text-xs font-bold">+ Record Purchase</button>
-        </div>
-        <div class="flex gap-2 items-center">
-          <input id="af-purchase-search" type="search" oninput="afRenderPurchases()" placeholder="Search purchase, supplier, item..." class="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl p-2 text-xs" />
-          <button type="button" onclick="afLoadPurchases(true)" class="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-bold">Refresh</button>
-        </div>
-        <div class="grid grid-cols-2 gap-2"><select id="af-history-status" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="all">All Statuses</option><option value="Ordered">Ordered</option><option value="Partially Received">Partially Received</option><option value="Fully Received">Fully Received</option><option value="Closed Short">Closed Short</option><option value="Cancelled">Cancelled</option></select><select id="af-history-date" aria-label="Purchase date and history filter" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="latest3" selected>Latest 3 Purchases</option><option value="latest5">Latest 5 Purchases</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="7days">Last 7 Days</option><option value="month">This Month</option><option value="all">All Purchase Dates</option></select></div>
-        <div class="flex items-center justify-between gap-2"><p id="af-purchase-view-summary" role="status" aria-live="polite" class="text-[11px] text-stone-500"></p><button type="button" onclick="afShowAllPurchases()" class="shrink-0 text-xs font-bold underline text-stone-700">View all</button><button type="button" onclick="afResetPurchaseView()" class="shrink-0 text-xs font-bold underline text-stone-700">Reset</button></div>
-        <div id="af-purchase-list" class="space-y-2 text-xs text-stone-600">Open Inventory to load purchases.</div>
-        <p class="text-[10px] text-stone-500">Receipts are stored privately in Google Drive; opening the Drive file requires permission to the file.</p>
-      </section>
 
       <!-- Ingredient Visual Cards -->
       <div id="stock-list" class="space-y-2.5"></div>
