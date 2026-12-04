@@ -400,15 +400,22 @@
             <div id="rec-sell-price" class="text-sm sm:text-base font-mono-num font-bold text-white mt-0.5">RM 0.00</div>
           </div>
           <div class="border-x border-stone-700">
-            <div class="text-[10px] text-stone-400 uppercase font-semibold">Ingredient Cost</div>
+            <div class="text-[10px] text-stone-400 uppercase font-semibold">Total Cost</div>
             <div id="rec-cost-price" class="text-sm sm:text-base font-mono-num font-bold text-amber-400 mt-0.5">RM 0.00</div>
           </div>
           <div>
-            <div class="text-[10px] text-stone-400 uppercase font-semibold">Profit per Cake</div>
+            <div class="text-[10px] text-stone-400 uppercase font-semibold">Est. Profit / Unit</div>
             <div id="rec-profit-price" class="text-sm sm:text-base font-mono-num font-bold text-emerald-400 mt-0.5">RM 0.00</div>
           </div>
         </div>
 
+        <div id="recipe-cost-preview" class="rounded-xl border border-stone-200 bg-stone-50 p-3 space-y-2">
+          <div class="text-xs font-bold text-stone-800">Cost Preview</div>
+          <div id="recipe-preview-flavours" class="space-y-1"></div>
+          <div id="recipe-preview-addons" class="space-y-1"></div>
+          <div id="recipe-preview-breakdown" class="text-[11px] text-stone-600"></div>
+          <p class="text-[10px] text-stone-500">Preview only. Uses current ingredient prices and full quantities for each selected flavour. No changes to stock or orders.</p>
+        </div>
         <div class="space-y-2.5">
           <div class="flex items-center justify-between">
             <span class="text-xs font-bold text-stone-700">Ingredients Used:</span>
@@ -1773,6 +1780,9 @@
     normalizeOrderStatuses();
     let activeSetupStep = Math.max(1, Math.min(4, Number(localStorage.getItem(SETUP_STEP_KEY) || 1)));
     let activeRecipeTarget = config.sizes[0]?.id || 'size_6';
+    let recipePreviewTarget = null;
+    let recipePreviewFlavours = [];
+    let recipePreviewAddons = [];
     let selectedCalDate = getTodayISO();
     let calYear = new Date().getFullYear();
     let calMonth = new Date().getMonth();
@@ -1902,6 +1912,15 @@
       }, 0);
     }
 
+    // Shared costing for order analytics and non-persistent recipe previews.
+    function calculateFlavourCost(targetId, flavourName) {
+      return getFlavourRulesForTarget(targetId).reduce((sum, rule) => {
+        if (rule.flavourName !== flavourName) return sum;
+        const ing = config.ingredients.find(i => i.id === rule.ingId);
+        return sum + getUnitCost(ing) * Number(rule.qty || 0);
+      }, 0);
+    }
+
     function calculateItemsCost(itemsList) {
       return itemsList.reduce((totalCost, item) => {
         const qty = Math.max(1, Number(item.qty || 1));
@@ -1911,12 +1930,7 @@
           if (addObj) unitCost += calculateRecipeCost(addObj.id);
         });
         (item.flavours || []).forEach(flvName => {
-          getFlavourRulesForTarget(item.sizeId).forEach(rule => {
-            if (rule.flavourName === flvName) {
-              const ing = config.ingredients.find(i => i.id === rule.ingId);
-              unitCost += getUnitCost(ing) * Number(rule.qty || 0);
-            }
-          });
+          unitCost += calculateFlavourCost(item.sizeId, flvName);
         });
         return totalCost + (unitCost * qty);
       }, 0);
@@ -1924,6 +1938,45 @@
 
     function calculateOrderCost(order) {
       return calculateItemsCost(normalizeOrderItems(order));
+    }
+
+    // Allocate the actual product revenue (after discount/override, without COD)
+    // to size groups by item selling value; fall back to units for legacy zero-price items.
+    function calculateProductMargins(orderList) {
+      const stats = new Map();
+      orderList.forEach(order => {
+        const items = normalizeOrderItems(order);
+        const revenue = getOrderProductRevenue(order);
+        const weights = items.map(item => Math.max(0, Number(item.unitPrice) || 0) * item.qty);
+        const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+        const totalQty = items.reduce((sum, item) => sum + item.qty, 0);
+        items.forEach((item, index) => {
+          const row = stats.get(item.sizeId) || { qty: 0, revenue: 0, cost: 0 };
+          row.qty += item.qty;
+          row.revenue += revenue * (totalWeight > 0 ? weights[index] / totalWeight : item.qty / totalQty);
+          row.cost += calculateItemsCost([item]);
+          stats.set(item.sizeId, row);
+        });
+      });
+      return stats;
+    }
+
+    function getRecipePreviewTotals(targetId, flavours, addons) {
+      const target = config.sizes.find(s => s.id === targetId) || config.addons.find(a => a.id === targetId);
+      const isSize = config.sizes.some(s => s.id === targetId);
+      const selectedAddons = isSize ? addons : [];
+      const base = calculateRecipeCost(targetId);
+      const flavour = flavours.reduce((sum, name) => sum + calculateFlavourCost(targetId, name), 0);
+      const addon = selectedAddons.reduce((sum, name) => {
+        const item = config.addons.find(a => a.name === name);
+        return sum + (item ? calculateRecipeCost(item.id) : 0);
+      }, 0);
+      const price = Number(target?.price || 0) + selectedAddons.reduce((sum, name) => {
+        const item = config.addons.find(a => a.name === name);
+        return sum + Number(item?.price || 0);
+      }, 0);
+      const cost = calculateItemsCost([{ sizeId: targetId, qty: 1, flavours, addons: selectedAddons }]);
+      return { base, flavour, addon, price, cost, profit: price - cost, margin: price > 0 ? Math.round((price - cost) / price * 100) : 0 };
     }
 
     function getOrderIngredientUsageMap(order) {
@@ -3369,6 +3422,45 @@
       if (window.lucide) lucide.createIcons();
     }
 
+    function toggleRecipePreview(kind, index, checked) {
+      const choices = kind === 'flavour' ? config.flavours : config.addons;
+      const name = choices[index]?.name;
+      if (!name) return;
+      const selected = kind === 'flavour' ? recipePreviewFlavours : recipePreviewAddons;
+      if (checked && !selected.includes(name)) selected.push(name);
+      if (!checked && selected.includes(name)) selected.splice(selected.indexOf(name), 1);
+      renderRecipeCostPreview();
+    }
+
+    function renderRecipeCostPreview() {
+      const isSize = config.sizes.some(s => s.id === activeRecipeTarget);
+      const isTarget = isSize || config.addons.some(a => a.id === activeRecipeTarget);
+      if (recipePreviewTarget !== activeRecipeTarget) {
+        recipePreviewTarget = activeRecipeTarget;
+        recipePreviewFlavours = [];
+        recipePreviewAddons = [];
+      }
+      recipePreviewFlavours = recipePreviewFlavours.filter(name => config.flavours.some(f => f.name === name && f.active !== false));
+      recipePreviewAddons = isSize ? recipePreviewAddons.filter(name => config.addons.some(a => a.name === name && a.active !== false)) : [];
+      const choice = (item, index, kind, selected, cost) => `
+        <label class="inline-flex items-center gap-1.5 px-2 py-1.5 border border-stone-200 bg-white rounded-lg text-[11px]">
+          <input type="checkbox" ${selected.includes(item.name) ? 'checked' : ''} onchange="toggleRecipePreview('${kind}', ${index}, this.checked)" />
+          <span>${escapeHtmlText(item.name)} <span class="text-stone-500">+${fmtMoney(cost)}</span></span>
+        </label>`;
+      const flavourChoices = config.flavours.map((f, i) => isTarget && f.active !== false ? choice(f, i, 'flavour', recipePreviewFlavours, calculateFlavourCost(activeRecipeTarget, f.name)) : '').join('');
+      const addonChoices = isSize ? config.addons.map((a, i) => a.active !== false ? choice(a, i, 'addon', recipePreviewAddons, calculateRecipeCost(a.id)) : '').join('') : '';
+      document.getElementById('recipe-preview-flavours').innerHTML = flavourChoices ? '<div class="text-[10px] font-bold text-stone-500">Flavours (choose one or mix)</div><div class="flex flex-wrap gap-1.5">' + flavourChoices + '</div>' : '';
+      document.getElementById('recipe-preview-addons').innerHTML = addonChoices ? '<div class="text-[10px] font-bold text-stone-500">Add-ons (optional)</div><div class="flex flex-wrap gap-1.5">' + addonChoices + '</div>' : '';
+      const totals = getRecipePreviewTotals(activeRecipeTarget, recipePreviewFlavours, recipePreviewAddons);
+      document.getElementById('rec-sell-price').textContent = fmtMoney(totals.price);
+      document.getElementById('rec-cost-price').textContent = fmtMoney(totals.cost);
+      const profitEl = document.getElementById('rec-profit-price');
+      profitEl.textContent = fmtMoney(totals.profit) + ' (' + totals.margin + '%)';
+      profitEl.classList.toggle('text-emerald-400', totals.profit >= 0);
+      profitEl.classList.toggle('text-rose-400', totals.profit < 0);
+      document.getElementById('recipe-preview-breakdown').textContent = 'Base ' + fmtMoney(totals.base) + ' • Flavours ' + fmtMoney(totals.flavour) + ' • Add-ons ' + fmtMoney(totals.addon) + (recipePreviewFlavours.length === 0 ? ' (no flavour selected)' : '');
+    }
+
     function renderStep4() {
       const targets = [
         ...config.sizes.map(s => ({ id: s.id, label: s.name, price: s.price })),
@@ -3384,14 +3476,7 @@
         </button>
       `).join('');
 
-      const currentTarget = targets.find(t => t.id === activeRecipeTarget) || { price: 0 };
-      const totalCost = calculateRecipeCost(activeRecipeTarget);
-      const netProfit = currentTarget.price - totalCost;
-      const marginPct = currentTarget.price > 0 ? Math.round((netProfit / currentTarget.price) * 100) : 0;
-
-      document.getElementById('rec-sell-price').textContent = fmtMoney(currentTarget.price);
-      document.getElementById('rec-cost-price').textContent = fmtMoney(totalCost);
-      document.getElementById('rec-profit-price').textContent = `${fmtMoney(netProfit)} (${marginPct}%)`;
+      renderRecipeCostPreview();
 
       const rows = config.recipes[activeRecipeTarget] || [];
       const rowsEl = document.getElementById('recipe-rows-list');
@@ -3432,7 +3517,7 @@
         const ing = config.ingredients.find(i => i.id === fr.ingId) || config.ingredients[0];
         return `
           <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-stone-50 border border-stone-200 p-2 rounded-xl">
-            <select onchange="config.flavourRulesByTarget['${activeRecipeTarget}'][${fIdx}].flavourName = this.value; markConfigDraft()"
+            <select onchange="config.flavourRulesByTarget['${activeRecipeTarget}'][${fIdx}].flavourName = this.value; renderRecipeCostPreview(); markConfigDraft()"
               class="flex-1 px-2.5 py-1.5 text-xs font-bold bg-white rounded-lg border border-stone-200">
               ${config.flavours.map(f => `<option value="${f.name}" ${f.name === fr.flavourName ? 'selected' : ''}>Flavours: ${f.name}</option>`).join('')}
             </select>
@@ -3442,7 +3527,7 @@
             </select>
             <div class="flex items-center bg-white border border-stone-200 rounded-lg px-2 py-1">
               <input type="number" step="any" value="${fr.qty}"
-                onchange="config.flavourRulesByTarget['${activeRecipeTarget}'][${fIdx}].qty = parseFloat(this.value) || 0; markConfigDraft()"
+                onchange="config.flavourRulesByTarget['${activeRecipeTarget}'][${fIdx}].qty = parseFloat(this.value) || 0; renderRecipeCostPreview(); markConfigDraft()"
                 class="w-14 text-xs font-mono-num font-bold text-right focus:shadow-none" />
               <span class="text-[11px] font-bold text-stone-400 ml-1">${ing ? getUnitDisplayLabel(ing.unit) : 'g'}</span>
             </div>
@@ -5521,28 +5606,35 @@
         `;
       }).join('') : '<div class="text-xs text-stone-400">No flavour data is available for this date range.</div>';
 
-      const soldBySize = {};
-      productOrders.forEach(order => {
-        normalizeOrderItems(order).forEach(item => {
-          soldBySize[item.sizeId] = (soldBySize[item.sizeId] || 0) + Math.max(1, Number(item.qty || 1));
-        });
-      });
+      const marginsBySize = calculateProductMargins(productOrders);
       document.getElementById('product-margin-cards').innerHTML = config.sizes.map(size => {
-        const cogs = calculateRecipeCost(size.id);
-        const profit = size.price - cogs;
-        const margin = size.price > 0 ? Math.round((profit / size.price) * 100) : 0;
-        const soldQty = soldBySize[size.id] || 0;
-        const totalSizeProfit = profit * soldQty;
+        const totals = marginsBySize.get(size.id);
+        const qty = totals?.qty || 0;
+        if (!qty) return `
+          <div class="p-2.5 rounded-xl bg-stone-50 border border-stone-200">
+            <div class="text-xs font-bold text-stone-900">${escapeHtmlText(size.name)} <span class="text-[10px] text-stone-500">(0 units)</span></div>
+            <div class="text-[11px] text-stone-500">Base recipe cost ${fmtMoney(calculateRecipeCost(size.id))} • No orders in range</div>
+            <div class="text-[10px] text-stone-500">Use Setup → Recipe Ingredients to preview flavour costs.</div>
+          </div>`;
+        const avgPrice = totals.revenue / qty;
+        const avgCost = totals.cost / qty;
+        const totalProfit = totals.revenue - totals.cost;
+        const profit = totalProfit / qty;
+        const margin = totals.revenue > 0 ? Math.round(totalProfit / totals.revenue * 100) : 0;
+        const profitColor = totalProfit >= 0 ? 'text-emerald-700' : 'text-rose-700';
         return `
-          <div class="p-2.5 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between">
-            <div>
-              <div class="text-xs font-bold text-stone-900">${size.name} <span class="text-[10px] font-mono-num text-amber-700">(${soldQty} sold)</span></div>
-              <div class="text-[11px] text-stone-500">Selling price ${fmtMoney(size.price)} • Cost ${fmtMoney(cogs)}</div>
+          <div class="p-2.5 rounded-xl bg-stone-50 border border-stone-200 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-xs font-bold text-stone-900">${escapeHtmlText(size.name)} <span class="text-[10px] font-mono-num text-amber-700">(${qty} units)</span></div>
+              <div class="text-xs font-mono-num font-extrabold ${profitColor}">${fmtMoney(totalProfit)} total profit</div>
             </div>
-            <div class="text-right">
-              <div class="text-xs font-mono-num font-extrabold text-emerald-700">+${fmtMoney(profit)}/unit</div>
-              <div class="text-[10px] font-bold text-emerald-600">Margin ${margin}% • Profit ${fmtMoney(totalSizeProfit)}</div>
+            <div class="grid grid-cols-2 gap-1 text-[11px] text-stone-600">
+              <span>Avg. selling price <b>${fmtMoney(avgPrice)}</b></span>
+              <span>Avg. total cost <b>${fmtMoney(avgCost)}</b></span>
+              <span>Profit / unit <b class="${profitColor}">${fmtMoney(profit)}</b></span>
+              <span>Margin <b class="${profitColor}">${margin}%</b></span>
             </div>
+            <div class="text-[10px] text-stone-500">Includes selected flavours &amp; add-ons at current ingredient prices.</div>
           </div>
         `;
       }).join('');
