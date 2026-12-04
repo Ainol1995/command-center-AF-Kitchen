@@ -50,6 +50,22 @@
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     @keyframes fadeSlide { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
     .animate-in { animation: fadeSlide 0.22s ease-out forwards; }
+    @media (prefers-reduced-motion: reduce) { .animate-in { animation: none; } }
+    #btn-new-order {
+      position: fixed;
+      right: max(1rem, env(safe-area-inset-right, 0px));
+      bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+      z-index: 40;
+      min-height: 44px;
+    }
+    #dashboard-nav { padding-bottom: env(safe-area-inset-bottom, 0px); }
+    #dashboard-view { padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px)); }
+    #af-purchase-history > summary { list-style: none; min-height: 44px; }
+    #af-purchase-history > summary::-webkit-details-marker { display: none; }
+    #af-purchase-history[open] .history-show,
+    #af-purchase-history:not([open]) .history-hide { display: none; }
+    #btn-new-order:focus-visible,
+    #af-purchase-history > summary:focus-visible { outline: 2px solid var(--ui-accent-hover); outline-offset: 3px; }
 
     /* User appearance settings — default values preserve the original UI. */
     :root {
@@ -464,7 +480,7 @@
         <h1 id="dash-biz-title" class="text-lg font-extrabold text-stone-900 tracking-tight truncate">Dapur Marble Kak Nina</h1>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
-        <button type="button" id="btn-manual-sync" onclick="syncFromCloud(false, false)" title="Check for updates from Google Sheets"
+        <button type="button" id="btn-manual-sync" onclick="syncFromCloud(false, true)" title="Refresh data from Google Sheets"
           class="hidden text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-2 rounded-xl items-center gap-1">
           <i id="sync-spin-icon" data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
           <span class="hidden sm:inline">Sync</span>
@@ -884,14 +900,22 @@
           <div><h2 class="text-sm font-extrabold text-stone-900">Purchase &amp; Restock Management</h2><p class="text-[11px] text-stone-500">Record purchases first. Stock increases only after you confirm goods received.</p></div>
           <button type="button" onclick="afOpenPurchaseModal()" class="bg-stone-900 text-white rounded-xl px-3 py-2 text-xs font-bold">+ Record Purchase</button>
         </div>
-        <div class="flex gap-2 items-center">
-          <input id="af-purchase-search" type="search" oninput="afRenderPurchases()" placeholder="Search purchase, supplier, item..." class="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl p-2 text-xs" />
-          <button type="button" onclick="afLoadPurchases(true)" class="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-bold">Refresh</button>
-        </div>
-        <div class="grid grid-cols-2 gap-2"><select id="af-history-status" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="all">All Statuses</option><option value="Ordered">Ordered</option><option value="Partially Received">Partially Received</option><option value="Fully Received">Fully Received</option><option value="Closed Short">Closed Short</option><option value="Cancelled">Cancelled</option></select><select id="af-history-date" aria-label="Purchase date and history filter" onchange="afRenderPurchases()" class="border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="latest3" selected>Latest 3 Purchases</option><option value="latest5">Latest 5 Purchases</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="7days">Last 7 Days</option><option value="month">This Month</option><option value="all">All Purchase Dates</option></select></div>
-        <div class="flex items-center justify-between gap-2"><p id="af-purchase-view-summary" role="status" aria-live="polite" class="text-[11px] text-stone-500"></p><button type="button" onclick="afShowAllPurchases()" class="shrink-0 text-xs font-bold underline text-stone-700">View all</button><button type="button" onclick="afResetPurchaseView()" class="shrink-0 text-xs font-bold underline text-stone-700">Reset</button></div>
-        <div id="af-purchase-list" class="space-y-2 text-xs text-stone-600">Open Inventory to load purchases.</div>
-        <p class="text-[10px] text-stone-500">Receipts are stored privately in Google Drive; opening the Drive file requires permission to the file.</p>
+        <details id="af-purchase-history" ontoggle="if (this.open) afLoadPurchases(false)">
+          <summary class="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 text-xs font-bold text-stone-800">
+            <span>Purchase History</span>
+            <span aria-hidden="true" class="text-stone-600"><span class="history-show">Show</span><span class="history-hide">Hide</span></span>
+          </summary>
+          <div class="space-y-3 pt-3">
+            <div class="flex gap-2 items-center">
+              <input id="af-purchase-search" type="search" aria-label="Search purchase history" oninput="afRenderPurchases()" placeholder="Search purchase, supplier, item..." class="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl p-2 text-xs" />
+              <button type="button" onclick="afLoadPurchases(true)" class="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-bold">Refresh</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2"><select id="af-history-status" aria-label="Purchase status filter" onchange="afRenderPurchases()" class="min-w-0 border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="all">All Statuses</option><option value="Ordered">Ordered</option><option value="Partially Received">Partially Received</option><option value="Fully Received">Fully Received</option><option value="Closed Short">Closed Short</option><option value="Cancelled">Cancelled</option></select><select id="af-history-date" aria-label="Purchase date and history filter" onchange="afRenderPurchases()" class="min-w-0 border border-stone-200 rounded-xl p-2 text-xs bg-white"><option value="latest3" selected>Latest 3 Purchases</option><option value="latest5">Latest 5 Purchases</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="7days">Last 7 Days</option><option value="month">This Month</option><option value="all">All Purchase Dates</option></select></div>
+            <div class="flex items-center justify-between gap-2"><p id="af-purchase-view-summary" role="status" aria-live="polite" class="text-[11px] text-stone-500"></p><button type="button" onclick="afShowAllPurchases()" class="shrink-0 text-xs font-bold underline text-stone-700">View all</button><button type="button" onclick="afResetPurchaseView()" class="shrink-0 text-xs font-bold underline text-stone-700">Reset</button></div>
+            <div id="af-purchase-list" class="space-y-2 text-xs text-stone-600"></div>
+            <p class="text-[10px] text-stone-500">Receipts are stored privately in Google Drive; opening the Drive file requires permission to the file.</p>
+          </div>
+        </details>
       </section>
 
       <!-- Ingredient Visual Cards -->
@@ -942,7 +966,7 @@
         </div>
         <div id="af-restock-summary" class="grid grid-cols-2 gap-2"></div>
         <div id="af-restock-breakdown" class="space-y-2"></div>
-        <div class="flex flex-wrap gap-2"><button onclick="afExportPurchaseCSV()" class="rounded-xl border border-stone-200 bg-white text-xs font-bold px-3 py-2">Export Purchase CSV</button><button onclick="afPrintPurchaseReport()" class="rounded-xl border border-stone-200 bg-white text-xs font-bold px-3 py-2">Print / Save PDF</button><button onclick="switchDashTab('stok')" class="rounded-xl bg-stone-900 text-white text-xs font-bold px-3 py-2">View Purchase History</button></div>
+        <div class="flex flex-wrap gap-2"><button onclick="afExportPurchaseCSV()" class="rounded-xl border border-stone-200 bg-white text-xs font-bold px-3 py-2">Export Purchase CSV</button><button onclick="afPrintPurchaseReport()" class="rounded-xl border border-stone-200 bg-white text-xs font-bold px-3 py-2">Print / Save PDF</button><button type="button" onclick="afOpenPurchaseHistory()" class="rounded-xl bg-stone-900 text-white text-xs font-bold px-3 py-2">View Purchase History</button></div>
         <p class="text-[10px] bg-amber-50 border border-amber-100 text-amber-800 rounded-xl p-2">Purchase spending is not the same as recipe usage cost. This report does not double-count it as cost of goods sold.</p>
       </section>
 
@@ -1051,14 +1075,13 @@
       </div>
     </section>
 
-    <!-- FLOATING + ORDER BAHARU BUTTON -->
-    <button type="button" onclick="openOrderModal(null)" class="fixed bottom-20 right-4 z-30 bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs px-4 py-3.5 rounded-2xl shadow-xl flex items-center gap-2">
-      <i data-lucide="plus" class="w-4 h-4 text-amber-400"></i>
+    <button type="button" id="btn-new-order" onclick="openOrderModal(null)" aria-controls="order-modal" class="bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs px-4 py-2.5 rounded-2xl shadow-lg flex items-center gap-2">
+      <span aria-hidden="true" class="text-xl leading-none">+</span>
       <span>New Order</span>
     </button>
 
     <!-- BOTTOM NAVIGATION BAR -->
-    <nav class="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-stone-200">
+    <nav id="dashboard-nav" class="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-stone-200">
       <div class="max-w-2xl mx-auto grid grid-cols-4 py-2 px-2">
         <button type="button" onclick="switchDashTab('utama')" id="nav-utama" class="flex flex-col items-center gap-0.5 text-amber-600 font-bold">
           <i data-lucide="layout-grid" class="w-5 h-5"></i>
@@ -1785,6 +1808,7 @@
     let isFlushingPendingStock = false;
     let lastStockSyncError = '';
     let cloudMutationEpoch = 0;
+    let appliedCloudSnapshot = null;
     let syncRefreshNeeded = false;
     let deferredSyncTimer = null;
     let hasConfigDraft = localStorage.getItem(CONFIG_DRAFT_KEY) === '1';
@@ -2031,7 +2055,6 @@
         saveBtn.classList.remove('opacity-50', 'cursor-not-allowed');
       }
       if (revertBtn) revertBtn.disabled = !publishedConfig && !config.scriptUrl;
-      if (window.lucide) lucide.createIcons();
     }
 
     function markConfigDraft() {
@@ -2157,6 +2180,7 @@
               continue;
             }
             completedCount++;
+            appliedCloudSnapshot = null;
             rememberCloudSync(json.version, json.serverTime);
             const nowPending = readPendingStockChanges();
             if (item.type === 'stockSnapshots') {
@@ -2280,6 +2304,7 @@
             sourceConfig = json.data.config;
             afBasicHandleMeta(json.basic);
             rememberPublishedConfig(sourceConfig);
+            appliedCloudSnapshot = null;
             rememberCloudSync(json.version, json.serverTime);
           }
         } catch (e) { /* Use the most recently cached published snapshot when offline. */ }
@@ -2767,8 +2792,9 @@
           config.pin = enteredPin;
           config.isConfigured = true;
           afBasicHandleMeta(json.basic);
-          rememberCloudSync(json.version, json.serverTime);
           saveLocalConfig();
+          if (json.data?.config && Array.isArray(json.data.orders)) rememberAppliedCloudSnapshot(json);
+          else rememberCloudSync(json.version, json.serverTime);
           sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
 
           btn.disabled = false;
@@ -2825,6 +2851,42 @@
       updateSyncHeaderBadge(true);
     }
 
+    function getAppliedCloudVersion() {
+      return appliedCloudSnapshot?.scriptUrl === config.scriptUrl ? appliedCloudSnapshot.version : '';
+    }
+
+    function rememberAppliedCloudSnapshot({ version, serverTime }) {
+      rememberCloudSync(version, serverTime);
+      appliedCloudSnapshot = { scriptUrl: config.scriptUrl, version: String(version || '') };
+    }
+
+    function applyOrderDelta(result) {
+      const { baseVersion, order, deletedId } = result.orderDelta;
+      if (!baseVersion || baseVersion !== getAppliedCloudVersion() || !result.version || (!order?.id && !deletedId)) return false;
+
+      const orderId = String(order?.id || deletedId);
+      const index = orders.findIndex(item => String(item.id) === orderId);
+      if (order) {
+        if (index < 0) orders.push(order);
+        else orders[index] = order;
+      } else if (index >= 0) orders.splice(index, 1);
+      localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+
+      if (result.stockValues?.length) {
+        const balances = new Map(result.stockValues.map(item => [String(item.id), item.stock]));
+        for (const item of config.ingredients) {
+          if (balances.has(String(item.id))) item.stock = balances.get(String(item.id));
+        }
+        for (const item of publishedConfig?.ingredients || []) {
+          if (balances.has(String(item.id))) item.stock = balances.get(String(item.id));
+        }
+        if (publishedConfig) localStorage.setItem(PUBLISHED_CONFIG_KEY, JSON.stringify(publishedConfig));
+        saveLocalConfig();
+      }
+      rememberAppliedCloudSnapshot(result);
+      return true;
+    }
+
     function formatLastSynced(meta) {
       if (!meta || !meta.lastSyncedAt) return '';
       const d = new Date(meta.lastSyncedAt);
@@ -2849,7 +2911,8 @@
         const hhmm = formatLastSynced(meta) || `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
         dot.className = 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0';
         txt.textContent = labelText || `Cloud checked ${hhmm}`;
-        txt.title = meta.lastSyncedAt ? `Last cloud check: ${new Date(meta.lastSyncedAt).toLocaleString()}. Automatic update checks run every 15 seconds while this app is open.` : 'Cloud connected. Automatic update checks run every 15 seconds while this app is open.';
+        const intervalMessage = `Automatic update checks run every ${AUTO_SYNC_INTERVAL_MS / 1000} seconds while this app is open.`;
+        txt.title = meta.lastSyncedAt ? `Last cloud check: ${new Date(meta.lastSyncedAt).toLocaleString()}. ${intervalMessage}` : `Cloud connected. ${intervalMessage}`;
       } else {
         dot.className = 'w-2 h-2 rounded-full bg-amber-500 shrink-0';
         txt.textContent = labelText || 'Local Mode';
@@ -2874,15 +2937,16 @@
             return;
           }
         }
-        const meta = getCloudSyncMeta();
+        const scriptUrl = config.scriptUrl;
+        const version = getAppliedCloudVersion();
         const requestMutationEpoch = cloudMutationEpoch;
-        const since = !forceFull && meta.version ? `&since=${encodeURIComponent(meta.version)}` : '';
+        const since = !forceFull && version ? `&since=${encodeURIComponent(version)}` : '';
         const full = forceFull || !afBasicMode() ? '&full=1' : '';
-        const res = await fetch(`${config.scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&basicClientVersion=1`, { cache:'no-store',signal:syncController.signal });
+        const res = await fetch(`${scriptUrl}?pin=${encodeURIComponent(config.pin)}${since}${full}&basicClientVersion=1`, { cache:'no-store',signal:syncController.signal });
         const json = await res.json();
         // A write may have completed while this GET was in flight. Discard the
         // older snapshot and perform a fresh check after writes have settled.
-        if (requestMutationEpoch !== cloudMutationEpoch || pendingCloudActionCount > 0 || hasPendingStockChanges()) {
+        if (scriptUrl !== config.scriptUrl || requestMutationEpoch !== cloudMutationEpoch || pendingCloudActionCount > 0 || hasPendingStockChanges()) {
           syncRefreshNeeded = true;
           return;
         }
@@ -2896,15 +2960,15 @@
           if (json.data.config) {
             const savedUrl = config.scriptUrl;
             const savedPin = config.pin;
+            const priorAppearance = JSON.stringify(config.appearance || {});
             rememberPublishedConfig(json.data.config);
             if (hasConfigDraft) {
               config = mergeCloudStockIntoLocalDraft(config, json.data.config);
+              ensureFlavourRulesByTarget(config);
             } else {
               config = mergeCloudConfigForThisDevice(json.data.config, savedUrl, savedPin);
             }
-            ensureFlavourRulesByTarget(config);
-            config.appearance = Object.assign({}, getDefaultAppearance(), config.appearance || {});
-            applyAppearanceSettings(config.appearance);
+            if (JSON.stringify(config.appearance) !== priorAppearance) applyAppearanceSettings(config.appearance);
             saveLocalConfig();
           }
           if (Array.isArray(json.data.orders)) {
@@ -2912,7 +2976,8 @@
             normalizeOrderStatuses(false);
             localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
           }
-          rememberCloudSync(json.version, json.serverTime);
+          if (json.data.config && Array.isArray(json.data.orders)) rememberAppliedCloudSnapshot(json);
+          else rememberCloudSync(json.version, json.serverTime);
           const title = document.getElementById('dash-biz-title');
           if (title) title.textContent = config.bizName || 'Command Center';
           renderDashboardAll();
@@ -2959,6 +3024,8 @@
       try {
         readinessTimer=setTimeout(()=>readinessController.abort(),readinessOnly?20000:45000);
         const fullPayload = Object.assign({ pin: config.pin, basicClientVersion: 1 }, payload);
+        const orderAction = ['createOrder', 'editOrder', 'markOrderPaid', 'markOrderDone', 'deleteOrder'].includes(payload.action);
+        if (orderAction) fullPayload.orderBaseVersion = getAppliedCloudVersion();
         if (['saveIngredient','reconAdjust'].includes(payload.action)) {
           fullPayload.expectedVersion = payload.expectedVersion || getCloudSyncMeta().version;
           fullPayload.requestId = payload.requestId || afBasicRequestId();
@@ -2970,12 +3037,16 @@
           ...(readinessController?{signal:readinessController.signal}:{})
         });
         const json = await res.json();
-        if(readinessOnly){if(json.ok&&json.version&&String(json.version)!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;return json;} // read-only never acknowledges an unseen full snapshot
+        if(readinessOnly){if(json.ok&&json.version&&String(json.version)!==getAppliedCloudVersion())syncRefreshNeeded=true;return json;} // read-only never acknowledges an unseen full snapshot
         if (json.ok) {
           if (typeof afBasicHandleMeta === 'function') afBasicHandleMeta(json.basic);
-          if(json.data?.config&&Array.isArray(json.data.orders))rememberCloudSync(json.version,json.serverTime);
-          else if(String(json.version||'')!==String(getCloudSyncMeta().version))syncRefreshNeeded=true;
-          if (json.orderUpdatedAt && ['createOrder', 'editOrder', 'markOrderPaid', 'markOrderDone'].includes(payload.action)) {
+          if (json.orderDelta) {
+            if (!applyOrderDelta(json)) syncRefreshNeeded = true;
+            updateSyncHeaderBadge(true);
+            return json;
+          }
+          const hasOrderSnapshot = Array.isArray(json.data?.orders);
+          if (!hasOrderSnapshot && json.orderUpdatedAt && orderAction) {
             const targetId = payload.order?.id || payload.orderId;
             const localOrder = orders.find(order => String(order.id) === String(targetId));
             if (localOrder) {
@@ -2990,19 +3061,23 @@
               const savedPin = config.pin;
               const priorAppearance=JSON.stringify(config.appearance||{});
               rememberPublishedConfig(json.data.config);
-              if (hasConfigDraft) config = mergeCloudStockIntoLocalDraft(config, json.data.config);
-              else config = mergeCloudConfigForThisDevice(json.data.config, savedUrl, savedPin);
-              ensureFlavourRulesByTarget(config);
-              config.appearance = Object.assign({}, getDefaultAppearance(), config.appearance || {});
+              if (hasConfigDraft) {
+                config = mergeCloudStockIntoLocalDraft(config, json.data.config);
+                ensureFlavourRulesByTarget(config);
+              } else {
+                config = mergeCloudConfigForThisDevice(json.data.config, savedUrl, savedPin);
+              }
               if(JSON.stringify(config.appearance)!==priorAppearance)applyAppearanceSettings(config.appearance);
               saveLocalConfig();
             }
-            if (Array.isArray(json.data.orders)) {
+            if (hasOrderSnapshot) {
               orders = json.data.orders;
               normalizeOrderStatuses(false);
               localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
             }
           }
+          if (json.data?.config && hasOrderSnapshot) rememberAppliedCloudSnapshot(json);
+          else if(String(json.version||'')!==getAppliedCloudVersion())syncRefreshNeeded=true;
           updateSyncHeaderBadge(true);
         } else if (json.error === 'CONFLICT') {
           updateSyncHeaderBadge(true, 'Update conflict');
@@ -3552,10 +3627,8 @@
       document.getElementById('dashboard-view').classList.remove('hidden');
       document.getElementById('dash-biz-title').textContent = config.bizName || 'Command Center';
       updateSyncHeaderBadge(Boolean(config.scriptUrl));
-      updateConfigDraftStatus();
       renderDashboardAll();
       if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1' && config.scriptUrl) startAutoSync();
-      if (window.lucide) lucide.createIcons();
     }
 
     function switchDashTab(tabName) {
@@ -3566,10 +3639,12 @@
           ? 'flex flex-col items-center gap-0.5 text-amber-600 font-bold'
           : 'flex flex-col items-center gap-0.5 text-stone-400 font-semibold';
       });
-      if (tabName === 'utama') {renderHome();renderHomeLowStockNotifications();}
-      if (tabName === 'kalendar') renderCalendar();
-      if (tabName === 'stok') renderStockList();
-      if (tabName === 'stok') afLoadPurchases(true);
+      if (tabName === 'utama') renderHome();
+      if (tabName === 'kalendar') renderCalendar(false);
+      if (tabName === 'stok') {
+        renderStockList(false);
+        if (document.getElementById('af-purchase-history').open) afLoadPurchases(true);
+      }
       if (tabName === 'analisis') renderAnalytics();
       if (tabName === 'analisis') afLoadPurchases(true);
       if (window.lucide) lucide.createIcons();
@@ -3579,9 +3654,9 @@
       normalizeOrderStatuses();
       updateConfigDraftStatus();
       // Hidden tabs render on navigation; do not rebuild the entire dashboard after every save.
-      if (!document.getElementById('tab-utama').classList.contains('hidden')) {renderHome();renderHomeLowStockNotifications();}
-      if (!document.getElementById('tab-kalendar').classList.contains('hidden')) renderCalendar();
-      if (!document.getElementById('tab-stok').classList.contains('hidden')) renderStockList();
+      if (!document.getElementById('tab-utama').classList.contains('hidden')) renderHome();
+      if (!document.getElementById('tab-kalendar').classList.contains('hidden')) renderCalendar(false);
+      if (!document.getElementById('tab-stok').classList.contains('hidden')) renderStockList(false);
       if (!document.getElementById('tab-analisis').classList.contains('hidden')) renderAnalytics();
       if (window.lucide) lucide.createIcons();
     }
@@ -3590,8 +3665,8 @@
       renderNextOrderCard();
       renderHomeKpis();
       renderDailyIngredientEstimate();
-      renderOrdersSection();
-      if (window.lucide) lucide.createIcons();
+      renderOrdersSection(false);
+      renderHomeLowStockNotifications(false);
     }
 
     // Read-only daily planning estimate; never changes inventory or sends cloud requests.
@@ -3742,14 +3817,16 @@
           : buildMaterialGroups(totals,false);
       }
       const today = getTodayISO();
+      const openCountByDate = new Map();
+      for (const order of orders) {
+        if (!isOrderCompleted(order)) openCountByDate.set(order.date, (openCountByDate.get(order.date) || 0) + 1);
+      }
       week.innerHTML = Array.from({length:7},(_,index)=>{
         const dateStr = addDaysToIsoDate(today,index);
-        const day = getDailyOpenOrders(dateStr);
         const selected = from === dateStr && to === dateStr;
         const label = index===0?'Today':new Date(`${dateStr}T12:00:00`).toLocaleDateString('en-MY',{weekday:'short',day:'numeric',month:'short'});
-        return `<button type="button" onclick="onDailyEstimateDateChange('${dateStr}')" class="text-left rounded-xl border px-2.5 py-2 ${selected?'border-amber-400 bg-amber-50':'border-stone-200 bg-white hover:bg-stone-50'}"><div class="text-[10px] font-extrabold">${escapeHtmlText(label)}</div><div class="text-[10px] text-stone-500">${day.length} open order(s)</div></button>`;
+        return `<button type="button" onclick="onDailyEstimateDateChange('${dateStr}')" class="text-left rounded-xl border px-2.5 py-2 ${selected?'border-amber-400 bg-amber-50':'border-stone-200 bg-white hover:bg-stone-50'}"><div class="text-[10px] font-extrabold">${escapeHtmlText(label)}</div><div class="text-[10px] text-stone-500">${openCountByDate.get(dateStr) || 0} open order(s)</div></button>`;
       }).join('');
-      if (window.lucide) lucide.createIcons();
     }
 
     // Product revenue excludes pass-through delivery charges. Delivery fees are collected
@@ -3919,13 +3996,12 @@
                   <div class="flex justify-end gap-1.5 border-t border-black/5 pt-2">
                     ${order.id ? `<button type="button" onclick="openOrderModal('${order.id}')" class="text-[10px] font-bold bg-white border border-stone-200 text-stone-700 px-2.5 py-1.5 rounded-lg">Edit</button>` : ''}
                     ${balance > 0 && order.id ? `<button type="button" onclick="markOrderPaid('${order.id}')" class="text-[10px] font-bold bg-white border border-amber-200 text-amber-800 px-2.5 py-1.5 rounded-lg">Mark as Paid</button>` : ''}
-                    ${order.id ? `<button type="button" onclick="markOrderDone('${order.id}')" class="text-[10px] font-bold ${overdue ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-3 py-1.5 rounded-lg">Completed</button>` : ''}
+                    ${order.id ? `<button type="button" onclick="markOrderDone('${order.id}', this)" class="text-[10px] font-bold ${overdue ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-3 py-1.5 rounded-lg">Completed</button>` : ''}
                   </div>
                 </article>`;
             }).join('')}
           </div>
         </div>`;
-      if (window.lucide) lucide.createIcons();
     }
 
     function renderHomeKpis() {
@@ -3986,7 +4062,7 @@
       return [...upcoming, ...past, ...undated];
     }
 
-    function renderOrdersSection() {
+    function renderOrdersSection(refreshIcons = true) {
       const listEl = document.getElementById('orders-list');
       const footerEl = document.getElementById('orders-list-footer');
       const badgeEl = document.getElementById('orders-count-badge');
@@ -4000,12 +4076,12 @@
 
       // With no active filters, show the next five dated orders from today onward.
       // Past and undated records are not mixed into the default upcoming view.
+      const showUpcomingOnly = !hasAnyFilter && !ordersListExpanded;
       const todayISO = getTodayISO();
-      const upcomingFromToday = orders
+      const baseOrders = showUpcomingOnly ? orders
         .filter(order => /^\d{4}-\d{2}-\d{2}$/.test(String(order.date || '')) && String(order.date) >= todayISO)
-        .sort((a, b) => getOrderDateTimeKey(a).localeCompare(getOrderDateTimeKey(b)));
-      const prioritizedOrders = sortOrderRecords(orders, 'upcoming');
-      const baseOrders = hasAnyFilter ? prioritizedOrders : (ordersListExpanded ? prioritizedOrders : upcomingFromToday.slice(0, 5));
+        .sort((a, b) => getOrderDateTimeKey(a).localeCompare(getOrderDateTimeKey(b)))
+        .slice(0, 5) : orders;
       const criteria = [];
 
       if (hasDateFilter) {
@@ -4041,7 +4117,8 @@
           getOrderDisplaySummary(o).toLowerCase().includes(q)
         );
       }
-      let displayOrders = sortOrderRecords(filtered, ordersListFilter.sort || 'upcoming');
+      const sortMode = ordersListFilter.sort || 'upcoming';
+      const displayOrders = showUpcomingOnly && sortMode === 'upcoming' ? filtered : sortOrderRecords(filtered, sortMode);
       badgeEl.textContent = hasAnyFilter
         ? `${displayOrders.length} of ${orders.length} records`
         : (ordersListExpanded ? `${displayOrders.length} of ${orders.length} records` : `${displayOrders.length} upcoming from today`);
@@ -4090,7 +4167,7 @@
 
               <div class="flex items-center justify-end gap-1.5 pt-1.5 border-t border-stone-200/70">
                 ${bal > 0 ? `<button type="button" onclick="markOrderPaid('${o.id}')" class="text-[10px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 px-2.5 py-1 rounded-lg">Mark as Paid</button>` : ''}
-                ${!isOrderCompleted(o) && o.id ? `<button type="button" onclick="markOrderDone('${o.id}')" class="text-[10px] font-bold ${overdue ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'} px-2.5 py-1 rounded-lg">Completed</button>` : ''}
+                ${!isOrderCompleted(o) && o.id ? `<button type="button" onclick="markOrderDone('${o.id}', this)" class="text-[10px] font-bold ${overdue ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'} px-2.5 py-1 rounded-lg">Completed</button>` : ''}
                 <button type="button" onclick="openOrderModal('${o.id}')" class="text-[10px] font-bold bg-white hover:bg-stone-100 text-stone-700 border border-stone-200 px-2.5 py-1 rounded-lg flex items-center gap-1">
                   <i data-lucide="pencil" class="w-3 h-3 text-amber-600"></i> Edit / Note
                 </button>
@@ -4123,7 +4200,7 @@
         footerEl.innerHTML = '';
       }
 
-      if (window.lucide) lucide.createIcons();
+      if (refreshIcons && window.lucide) lucide.createIcons();
     }
 
     async function markOrderPaid(orderId) {
@@ -4134,25 +4211,32 @@
       else{showToast(res?.message||res?.error||'Payment not confirmed.',true);await syncFromCloud(true,true);}
     }
 
-    async function markOrderDone(orderId) {
+    async function markOrderDone(orderId, button) {
       const ord = orders.find(o => o.id === orderId);
       if (!ord) return;
-      if(afBasicMode()){
-        if(!confirm('Confirm this order has been produced? Ingredients not yet accounted for will be deducted once.'))return;
-        const res=await pushCloudAction({action:'markOrderDone',orderId,expectedUpdatedAt:ord.updatedAt||''});
-        if(res?.ok){renderDashboardAll();showToast('Order completed; actual remaining recipe consumed.');}
-        else{showToast(res?.message||res?.error||'Completion not confirmed.',true);await syncFromCloud(true,true);}
+      if (!afBasicMode()) {
+        showToast('Sync AF Kitchen Basic first.', true);
         return;
       }
-      if(!afBasicMode()){showToast('Sync AF Kitchen Basic first.',true);return;}
-      ord.status = 'Completed';
-      localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-      renderDashboardAll();
-      showToast(`Order ${ord.customer} marked as completed!`);
-      if (config.scriptUrl) {
-        const result = await pushCloudAction({ action: 'markOrderDone', orderId, expectedUpdatedAt: ord.updatedAt || '' });
-        if (!result?.ok) { showToast('Completion not confirmed in cloud. Checking latest data.', true); await syncFromCloud(true,true); }
-        renderDashboardAll();
+      if (!confirm('Confirm this order has been produced? Ingredients not yet accounted for will be deducted once.')) return;
+      if (button) {
+        button.disabled = true;
+        button.textContent = 'Completing…';
+      }
+      try {
+        const res = await pushCloudAction({action:'markOrderDone', orderId, expectedUpdatedAt:ord.updatedAt || ''});
+        if (res?.ok) {
+          renderDashboardAll();
+          showToast('Order completed. Stock updated.');
+        } else {
+          showToast(res?.message || res?.error || 'Completion not confirmed.', true);
+          await syncFromCloud(true, true);
+        }
+      } finally {
+        if (button?.isConnected) {
+          button.disabled = false;
+          button.textContent = 'Completed';
+        }
       }
     }
 
@@ -4166,7 +4250,7 @@
       renderCalendar();
     }
 
-    function renderCalendar() {
+    function renderCalendar(refreshIcons = true) {
       const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
       document.getElementById('cal-month-title').textContent = `${monthNames[calMonth]} ${calYear}`;
 
@@ -4174,12 +4258,20 @@
       const offset = (firstDay + 6) % 7;
       const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
 
+      const monthPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-`;
+      const ordersByDate = new Map();
+      for (const order of orders) {
+        if (order.date === selectedCalDate || (typeof order.date === 'string' && order.date.startsWith(monthPrefix))) {
+          if (!ordersByDate.has(order.date)) ordersByDate.set(order.date, []);
+          ordersByDate.get(order.date).push(order);
+        }
+      }
       let html = '';
       for (let i = 0; i < offset; i++) html += `<div class="h-12"></div>`;
 
       for (let d = 1; d <= daysInMonth; d++) {
-        const dateStr = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        const dayOrders = orders.filter(o => o.date === dateStr);
+        const dateStr = `${monthPrefix}${String(d).padStart(2, '0')}`;
+        const dayOrders = ordersByDate.get(dateStr) || [];
         const hasActive = dayOrders.some(o => o.status === 'Active');
         const hasDone = dayOrders.some(o => o.status === 'Completed');
         const isSelected = dateStr === selectedCalDate;
@@ -4198,7 +4290,7 @@
       document.getElementById('calendar-grid').innerHTML = html;
 
       document.getElementById('selected-date-title').textContent = `Orders on ${selectedCalDate}`;
-      const filtered = orders.filter(o => o.date === selectedCalDate);
+      const filtered = ordersByDate.get(selectedCalDate) || [];
       const dayEl = document.getElementById('selected-date-orders');
       if (!filtered.length) {
         dayEl.innerHTML = `<div class="text-xs text-stone-400 py-3 text-center">No orders are scheduled for this date.</div>`;
@@ -4214,7 +4306,7 @@
             <div class="flex items-center gap-1.5 shrink-0">
               <button type="button" onclick="openOrderModal('${o.id}')" class="text-[10px] font-bold bg-white border border-stone-200 text-stone-700 px-2 py-1 rounded-lg">Edit</button>
               ${o.status === 'Active' ? `
-                <button type="button" onclick="markOrderDone('${o.id}')" class="text-[10px] font-bold bg-emerald-600 text-white px-2.5 py-1 rounded-lg">Completed</button>
+                <button type="button" onclick="markOrderDone('${o.id}', this)" class="text-[10px] font-bold bg-emerald-600 text-white px-2.5 py-1 rounded-lg">Completed</button>
               ` : `
                 <span class="text-[10px] font-bold px-2 py-1 rounded-lg bg-emerald-100 text-emerald-700">Completed</span>
               `}
@@ -4222,7 +4314,7 @@
           </div>
         `).join('');
       }
-      if (window.lucide) lucide.createIcons();
+      if (refreshIcons && window.lucide) lucide.createIcons();
     }
 
     // =========================================================
@@ -4280,7 +4372,7 @@
     }
 
     function afAvailableStock(i){return Number(i.stock||0);} // V3: physical stock only
-    function renderHomeLowStockNotifications() {
+    function renderHomeLowStockNotifications(refreshIcons = true) {
       const card = document.getElementById('home-low-stock-card');
       if (!card) return;
 
@@ -4371,7 +4463,7 @@
         footer.classList.remove('hidden');
       }
 
-      if (window.lucide) lucide.createIcons();
+      if (refreshIcons && window.lucide) lucide.createIcons();
     }
 
     function openLowStockInventory() {
@@ -4383,11 +4475,11 @@
       setStockCategoryFilter('low');
     }
 
-    function renderStockList() {
+    function renderStockList(refreshIcons = true) {
       const totalItems = config.ingredients.length;
       const unconfirmedCount = config.ingredients.filter(i => i.stock == null || i.stock === '').length;
       const lowItems = config.ingredients.filter(i => i.stock != null && i.stock !== '' && afAvailableStock(i) <= Number(i.lowAlert || 0)).length;
-      renderHomeLowStockNotifications();
+      renderHomeLowStockNotifications(false);
       const confirmedCount = totalItems - unconfirmedCount;
       const okItems = Math.max(0, confirmedCount - lowItems);
       const missingNotice = document.getElementById('inventory-unconfirmed-banner');
@@ -4433,6 +4525,7 @@
       const el = document.getElementById('stock-list');
       if (!filtered.length) {
         el.innerHTML = `<div class="card-soft rounded-2xl p-6 text-center text-xs text-stone-400">No items found in this category.</div>`;
+        if (refreshIcons && window.lucide) lucide.createIcons();
         return;
       }
 
@@ -4502,7 +4595,7 @@
         `;
       }).join('');
 
-      if (window.lucide) lucide.createIcons();
+      if (refreshIcons && window.lucide) lucide.createIcons();
     }
 
     async function adjustStock(idx, delta) {
@@ -4841,7 +4934,7 @@
 
         statusBox.classList.remove('hidden');
         delBtn.classList.remove('hidden');
-        saveBtn.textContent = 'Save Changes & Update Stock';
+        saveBtn.textContent = 'Save Changes';
       } else {
         badge.textContent = 'New Order';
         badge.className = 'text-[10px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 px-2 py-0.5 rounded-md';
@@ -4868,7 +4961,7 @@
 
         statusBox.classList.add('hidden');
         delBtn.classList.add('hidden');
-        saveBtn.textContent = 'Save Order, Sync & Deduct Stock';
+        saveBtn.textContent = 'Save Order';
       }
 
       document.getElementById('ord-flavour-hint').textContent = `Maximum ${config.maxFlavours} flavours`;
@@ -5647,16 +5740,30 @@
       if(filter==='custom')return Boolean(fromInput&&toInput)&&date>=fromInput&&date<=toInput;
       return false;
     }
+    function afOpenPurchaseHistory(){
+      switchDashTab('stok');
+      const history=document.getElementById('af-purchase-history');
+      history.open=true;
+      history.querySelector('summary').focus({preventScroll:true});
+      history.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+    }
     async function afLoadPurchases(force){
-      if(afPurchaseBusy || !config.scriptUrl || !config.pin)return;
-      if(afPurchaseLoaded&&!force){afRenderPurchases();afRenderPurchaseAnalysis();return;}
+      if(afPurchaseBusy)return;
+      const list=document.getElementById('af-purchase-list');
+      if(!config.scriptUrl||!config.pin){list.textContent='Connect to the cloud to load purchases.';return;}
+      if(afPurchaseLoaded&&!force){afRenderPurchases();return;}
+      if(!afPurchaseLoaded)list.textContent='Loading purchases…';
+      const dataAtRequest=afPurchaseData;
       afPurchaseBusy=true;
       try{
         const res=await pushCloudAction({action:'purchaseList'});
         if(!res||!res.ok)throw Error(res?.message||res?.error||'Cloud not connected');
-        afPurchaseData=res.purchaseData||{purchases:[],items:[],receipts:[],attachments:[]};afPurchaseLoaded=true;
-        afRenderPurchases();afRenderPurchaseAnalysis();
-      }catch(err){const d=document.getElementById('af-purchase-list');if(d)d.textContent='Unable to load purchases: '+err.message;}
+        if(afPurchaseData===dataAtRequest)afPurchaseData=res.purchaseData||{purchases:[],items:[],receipts:[],attachments:[]};
+        afPurchaseLoaded=true;
+        if(!document.getElementById('af-purchase-modal').classList.contains('hidden'))afRenderSupplierOptions(document.getElementById('af-p-supplier').value);
+        afRenderPurchases();
+        if(!document.getElementById('tab-analisis').classList.contains('hidden'))afRenderPurchaseAnalysis();
+      }catch(err){list.textContent='Unable to load purchases: '+err.message;}
       finally{afPurchaseBusy=false;}
     }
     function afPurchaseRemaining(item){
@@ -5698,7 +5805,8 @@
       return {result,matched:matches.length,total:purchases.length,hiddenPending};
     }
     function afRenderPurchases(){
-      const dest=document.getElementById('af-purchase-list');if(!dest)return;
+      if(!afPurchaseLoaded||!document.getElementById('af-purchase-history').open)return;
+      const dest=document.getElementById('af-purchase-list');
       const query=document.getElementById('af-purchase-search')?.value||'';
       const statusFilter=document.getElementById('af-history-status')?.value||'all',dateFilter=document.getElementById('af-history-date')?.value||'latest3';
       const view=afPurchaseView(afPurchaseData,{query,statusFilter,dateFilter,today:getTodayISO()},afPurchDate,afPurchaseStatus);
@@ -5790,6 +5898,7 @@
       afPurchaseTarget='';afPurchaseLines=[];
       document.getElementById('af-p-date').value=getTodayISO();afRenderSupplierOptions('');afClearPurchaseErrors();document.getElementById('af-supplier-new').classList.add('hidden');document.getElementById('af-p-notes').value='';document.getElementById('af-p-tracking').value='';document.getElementById('af-p-channel').value='Physical Store';
       document.getElementById('af-purchase-modal').classList.remove('hidden');afAddPurchaseLine();
+      if(!afPurchaseLoaded)afLoadPurchases(false);
     }
     function afEditPurchase(id){
       const p=afPurchaseData.purchases.find(x=>x.id===id);if(!p)return;afOpenPurchaseModal();afPurchaseTarget=id;
