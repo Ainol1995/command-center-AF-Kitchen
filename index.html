@@ -4013,6 +4013,7 @@
     }
 
     function renderOrdersSection() {
+      afLiteRenderPending();
       const listEl = document.getElementById('orders-list');
       const footerEl = document.getElementById('orders-list-footer');
       const badgeEl = document.getElementById('orders-count-badge');
@@ -4153,6 +4154,7 @@
     }
 
     async function markOrderPaid(orderId) {
+      if(afLitePending()){showToast('Finish the pending order first.',true);return;}
       const ord=orders.find(o=>o.id===orderId);
       if(!ord||!afBasicMode())return;
       const res=await pushCloudAction({action:'markOrderPaid',orderId,expectedUpdatedAt:ord.updatedAt||''});
@@ -4161,6 +4163,7 @@
     }
 
     async function markOrderDone(orderId) {
+      if(afLitePending()){showToast('Finish the pending order first.',true);return;}
       const ord = orders.find(o => o.id === orderId);
       if (!ord) return;
       if(afBasicMode()){
@@ -4826,6 +4829,7 @@
     }
 
     function openOrderModal(orderId = null) {
+      if(afLitePending()){showToast('Finish the pending order before opening another.',true);afLiteRenderPending();return;}
       editingOrderId = orderId;
       modalSizeId = config.sizes[0]?.id || '';
       modalFlavours = config.flavours[0] ? [config.flavours[0].name] : [];
@@ -4867,7 +4871,7 @@
 
         statusBox.classList.remove('hidden');
         delBtn.classList.remove('hidden');
-        saveBtn.textContent = 'Save Changes & Update Stock';
+        saveBtn.textContent = 'Save Changes';
       } else {
         badge.textContent = 'New Order';
         badge.className = 'text-[10px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 px-2 py-0.5 rounded-md';
@@ -4894,7 +4898,7 @@
 
         statusBox.classList.add('hidden');
         delBtn.classList.add('hidden');
-        saveBtn.textContent = 'Save Order, Sync & Deduct Stock';
+        saveBtn.textContent = 'Save Order';
       }
 
       document.getElementById('ord-flavour-hint').textContent = `Maximum ${config.maxFlavours} flavours`;
@@ -5101,7 +5105,64 @@
       renderOrderModalOptions();
     }
 
+    // Persist one pending order intent separately from confirmed orders and stock.
+    // The original create key is preserved for devices carrying an older uncertain save.
+    var afLitePendingBusy=false;
+    function afLitePendingKey(){return 'AFK_LITE_ORDER_PENDING:'+config.scriptUrl;}
+    function afLitePending(){
+      if(!config.scriptUrl)return null;
+      const raw=localStorage.getItem(afLitePendingKey());
+      if(raw){try{const p=JSON.parse(raw);if(!p?.payload?.order?.id||!['createOrder','editOrder'].includes(p.payload.action))throw Error();return p;}catch{return {invalid:true};}}
+      const legacy=localStorage.getItem('AFK_V2_CREATE_PENDING:'+config.scriptUrl);
+      if(legacy){try{const order=JSON.parse(legacy);if(!order?.id)throw Error();return {payload:{action:'createOrder',order},legacy:true};}catch{return {invalid:true};}}
+      return null;
+    }
+    function afLiteRenderPending(){
+      const list=document.getElementById('orders-list');if(!list)return;
+      let host=document.getElementById('af-lite-pending-order');
+      if(!host){host=document.createElement('div');host.id='af-lite-pending-order';list.before(host);}
+      host.replaceChildren();
+      const p=afLitePending();if(!p)return;
+      const card=document.createElement('div');card.className='rounded-xl border border-amber-300 bg-amber-50 p-3 mb-2 space-y-2 text-xs text-amber-900';
+      const title=document.createElement('div');title.className='font-bold';title.textContent=p.invalid?'Pending order requires review':afLitePendingBusy?'Saving — awaiting cloud confirmation':'Pending order — not yet confirmed';
+      card.appendChild(title);
+      if(!p.invalid){
+        const line=document.createElement('div');line.textContent=p.payload.order.customer+' • '+getOrderDisplaySummary(p.payload.order);card.appendChild(line);
+        if(!afLitePendingBusy){
+          const retry=document.createElement('button');retry.type='button';retry.className='font-bold underline mr-3';retry.textContent='Retry same order';retry.onclick=()=>afLiteSendPending();card.appendChild(retry);
+          if(p.rejected){const discard=document.createElement('button');discard.type='button';discard.className='font-bold underline';discard.textContent='Discard local draft';discard.onclick=()=>{if(confirm('Discard the rejected local draft? This does not delete or undo any cloud order.')){localStorage.removeItem(afLitePendingKey());localStorage.removeItem('AFK_V2_CREATE_PENDING:'+config.scriptUrl);afLiteRenderPending();}};card.appendChild(discard);}
+        }
+      }
+      host.appendChild(card);
+    }
+    async function afLiteSendPending(){
+      const p=afLitePending();if(!p||p.invalid||afLitePendingBusy)return;
+      if(!afBasicMode()||!config.scriptUrl||navigator.onLine===false){showToast('Pending order kept on this device. Connect and retry.',true);return;}
+      if(afPerfWriteBusy){showToast('Another save is running. Retry pending order shortly.',true);return;}
+      const url=config.scriptUrl,key=afLitePendingKey();
+      afLitePendingBusy=true;afLiteRenderPending();
+      try{
+        const res=await pushCloudAction(p.payload);
+        if(config.scriptUrl!==url)return;
+        if(res?.ok){localStorage.removeItem(key);localStorage.removeItem('AFK_V2_CREATE_PENDING:'+url);showToast('Order confirmed in cloud.');}
+        else{
+          // On transport/unknown errors retain the exact ID and payload; never create a replacement.
+          const rejected=['CONFLICT','CLIENT_UPGRADE_REQUIRED','PIN_INVALID','INVALID_ORDER','INVALID_STATUS'].includes(res?.error);
+          if(!p.legacy)localStorage.setItem(key,JSON.stringify({...p,rejected}));
+          showToast(res?.message||'Order not confirmed. Retry the same order.',true);
+          if(res?.error==='CONFLICT'||res?.error==='DELTA_SYNC_REQUIRED')await syncFromCloud(true,true);
+        }
+      }finally{afLitePendingBusy=false;renderDashboardAll();afLiteRenderPending();}
+    }
+    function afLiteStageOrder(payload){
+      if(afLitePending()){showToast('Finish the pending order before another save.',true);afLiteRenderPending();return false;}
+      try{localStorage.setItem(afLitePendingKey(),JSON.stringify({payload}));}catch{showToast('Could not store the pending order. Nothing was sent.',true);return false;}
+      closeOrderModal();afLiteRenderPending();showToast('Order saved on device — syncing.');
+      void afLiteSendPending();return true;
+    }
+
     async function saveOrderFromModal() {
+      if(afLitePending()){showToast('Finish the pending order first.',true);return;}
       const customer = document.getElementById('ord-customer').value.trim();
       if (!customer) {
         showToast('Please enter the customer name.', true);
@@ -5150,9 +5211,11 @@
           });
 
           if(afBasicMode()){
-            const res=await pushCloudAction({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
-            if(res?.ok){closeOrderModal();renderDashboardAll();showToast('Order updated. Stock is deducted only on completion.');}
-            else{showToast(res?.message||res?.error||'Order update not confirmed. Check cloud.',true);await syncFromCloud(true,true);}
+            if(updatedOrder.status==='Completed'&&oldOrder.status!=='Completed'){
+              const res=await pushCloudAction({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
+              if(res?.ok){closeOrderModal();renderDashboardAll();showToast('Order completed and stock confirmed.');}
+              else{showToast(res?.message||res?.error||'Completion not confirmed.',true);await syncFromCloud(true,true);}
+            }else afLiteStageOrder({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
             btn.disabled=false;btn.textContent='Save Order';return;
           }
           applyStockDeltaForOrder(updatedOrder, -1);
@@ -5192,14 +5255,7 @@
         };
 
         if(afBasicMode()){
-          const key='AFK_V2_CREATE_PENDING:'+config.scriptUrl;
-          let saved;try{saved=JSON.parse(localStorage.getItem(key)||'null');}catch(e){showToast('Pending order requires review.',true);btn.disabled=false;btn.textContent='Save Order';return;}
-          if(saved){
-            if(!confirm('An earlier order save is uncertain. Retry that exact order ('+saved.id+') rather than create a duplicate?')){btn.disabled=false;btn.textContent='Save Order';return;}
-          }else{saved=newOrd;localStorage.setItem(key,JSON.stringify(saved));}
-          const res=await pushCloudAction({action:'createOrder',order:saved});
-          if(res?.ok){localStorage.removeItem(key);closeOrderModal();renderDashboardAll();showToast('Order saved. Current stock unchanged.');}
-          else{showToast(res?.message||res?.error||'Order save not confirmed. Retry the same order.',true);await syncFromCloud(true,true);}
+          afLiteStageOrder({action:'createOrder',order:newOrd});
           btn.disabled=false;btn.textContent='Save Order';return;
         }
         if(!afBasicMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync AF Kitchen Basic first.',true);return;}
@@ -5229,6 +5285,7 @@
     }
 
     async function confirmDeleteOrderById(orderId) {
+      if(afLitePending()){showToast('Finish the pending order first.',true);return;}
       const idx = orders.findIndex(o => o.id === orderId);
       if (idx === -1) return;
       const target = orders[idx];
