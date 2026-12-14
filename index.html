@@ -2943,7 +2943,7 @@
         if (json.ok && json.changed === false) {
           rememberCloudSync(json.version, json.serverTime);
           if (!silent) showToast('Everything is up to date.');
-          return;
+          return !forceFull;
         }
         if (json.ok && json.data) {
           if (json.data.config) {
@@ -2971,6 +2971,7 @@
           renderDashboardAll();
           updateSyncHeaderBadge(true);
           if (!silent) showToast('Latest data downloaded successfully!');
+          return Array.isArray(json.data.orders);
         } else if (!silent) {
           showToast(json.message || 'Failed to sync data.', true);
         }
@@ -4239,7 +4240,8 @@
     }
 
     async function markOrderPaid(orderId) {
-      if(afLiteBlocksOrder(orderId)){showToast('This order has an unconfirmed change. Retry it first.',true);return;}
+      if(afOrderSaving||afPerfWriteBusy){showToast('A save is running. Try again shortly.',true);return;}
+      if(afOrderFindDraft(orderId)&&!confirm('A saved local draft exists for this order. Continue using the current cloud order? The draft will remain available for review.'))return;
       const ord=orders.find(o=>o.id===orderId);
       if(!ord||!afBasicMode())return;
       const res=await pushCloudAction({action:'markOrderPaid',orderId,expectedUpdatedAt:ord.updatedAt||''});
@@ -4248,7 +4250,8 @@
     }
 
     async function markOrderDone(orderId) {
-      if(afLiteBlocksOrder(orderId)){showToast('This order has an unconfirmed change. Retry it first.',true);return;}
+      if(afOrderSaving||afPerfWriteBusy){showToast('A save is running. Try again shortly.',true);return;}
+      if(afOrderFindDraft(orderId)&&!confirm('A saved local draft exists for this order. Continue using the current cloud order? The draft will remain available for review.'))return;
       const ord = orders.find(o => o.id === orderId);
       if (!ord) return;
       if(afBasicMode()){
@@ -4913,9 +4916,12 @@
       return { activeItems, itemsSubtotal, codCharge, baseTotal, priceMode, discountAmount, finalTotal, estimatedCost, estimatedProfit };
     }
 
-    function openOrderModal(orderId = null) {
-      if(afLiteBlocksOrder(orderId)){showToast('This order has an unconfirmed change. Retry it first.',true);afLiteRenderPending();return;}
+    function openOrderModal(orderId = null, recovery = null) {
+      if(afOrderSaving){showToast('A save is running. Try again shortly.',true);return;}
+      if(!recovery&&orderId&&afOrderFindDraft(orderId)){void afOrderResumeDraft(orderId);return;}
       editingOrderId = orderId;
+      afOrderModalId = orderId || recovery?.payload.order.id || ('ORD-'+Date.now()+'-'+Math.floor(100+Math.random()*900));
+      afOrderModalBase = orderId ? (orders.find(o=>o.id===orderId)?.updatedAt||'') : '';
       modalSizeId = config.sizes[0]?.id || '';
       modalFlavours = config.flavours[0] ? [config.flavours[0].name] : [];
       modalAddons = [];
@@ -4927,8 +4933,8 @@
       const delBtn = document.getElementById('btn-delete-order-modal');
       const saveBtn = document.getElementById('btn-save-order');
 
-      if (orderId) {
-        const existing = orders.find(o => o.id === orderId);
+      if (orderId || recovery) {
+        const existing = recovery?.payload.order || orders.find(o => o.id === orderId);
         if (!existing) return;
         badge.textContent = `Edit Order • ${existing.id}`;
         badge.className = 'text-[10px] font-extrabold uppercase tracking-wider bg-stone-900 text-amber-400 px-2 py-0.5 rounded-md';
@@ -4954,9 +4960,9 @@
         document.getElementById('ord-price-reason').value = existing.priceReason || '';
         onPriceModeChange(pMode);
 
-        statusBox.classList.remove('hidden');
-        delBtn.classList.remove('hidden');
-        saveBtn.textContent = 'Save Changes';
+        statusBox.classList.toggle('hidden',!orderId);
+        delBtn.classList.toggle('hidden',!orderId);
+        saveBtn.textContent = orderId ? 'Save Changes' : 'Save Order';
       } else {
         badge.textContent = 'New Order';
         badge.className = 'text-[10px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 px-2 py-0.5 rounded-md';
@@ -4993,8 +4999,10 @@
     }
 
     function closeOrderModal() {
+      if(afOrderSaving)return;
       document.getElementById('order-modal').classList.add('hidden');
       editingOrderId = null;
+      afOrderModalId=null;afOrderModalBase='';
     }
 
     function setBuilderQtyManual(raw, commit) {
@@ -5190,86 +5198,102 @@
       renderOrderModalOptions();
     }
 
-    // Persist pending intents per order. Old single-intent and legacy create drafts remain readable.
-    var afLitePendingBusy=false;
-    function afLitePendingKey(){return 'AFK_LITE_ORDER_PENDING:'+config.scriptUrl;}
-    function afLitePendingList(){
+    // Direct server save. Recovery drafts are insurance against a failed response,
+    // never a background queue and never a global order lock.
+    var afOrderSaving=false,afOrderModalId=null,afOrderModalBase='';
+    function afOrderDraftKey(){return 'AFK_LITE_ORDER_PENDING:'+config.scriptUrl;}
+    function afOrderDrafts(){
       if(!config.scriptUrl)return [];
       try{
-        const raw=localStorage.getItem(afLitePendingKey());
-        const legacy=localStorage.getItem('AFK_V2_CREATE_PENDING:'+config.scriptUrl);
+        const raw=localStorage.getItem(afOrderDraftKey()),legacy=localStorage.getItem('AFK_V2_CREATE_PENDING:'+config.scriptUrl);
         let list=[];
         if(raw){const p=JSON.parse(raw);list=Array.isArray(p)?p:[p];}
-        else if(legacy){list=[{payload:{action:'createOrder',order:JSON.parse(legacy)},legacy:true}];}
+        if(legacy){const order=JSON.parse(legacy);if(!order?.id)throw Error();if(!list.some(p=>p?.payload?.order?.id===order.id))list.push({payload:{action:'createOrder',order},legacy:true});}
         const ids=new Set();
         for(const p of list){const id=p?.payload?.order?.id;if(!id||!['createOrder','editOrder'].includes(p.payload.action)||ids.has(id))throw Error();ids.add(id);}
         return list;
       }catch{return [{invalid:true}];}
     }
-    function afLiteBlocksOrder(id){return afLitePendingList().some(p=>p.invalid||(id!=null&&p.payload.order.id===id));}
-    function afLiteStorePending(list){
-      const key=afLitePendingKey(),legacy='AFK_V2_CREATE_PENDING:'+config.scriptUrl;
-      // Save the complete new list before removing its legacy copy.
-      localStorage.setItem(key,JSON.stringify(list));
-      localStorage.removeItem(legacy);
-      if(!list.length)localStorage.removeItem(key);
+    function afOrderFindDraft(id){return afOrderDrafts().find(p=>!p.invalid&&p.payload.order.id===id);}
+    function afOrderWriteDrafts(list){
+      localStorage.setItem(afOrderDraftKey(),JSON.stringify(list));
+      localStorage.removeItem('AFK_V2_CREATE_PENDING:'+config.scriptUrl);
+      if(!list.length)localStorage.removeItem(afOrderDraftKey());
+    }
+    function afOrderKeepDraft(payload,error=''){
+      const list=afOrderDrafts();if(list.some(p=>p.invalid))return false;
+      try{afOrderWriteDrafts([...list.filter(p=>p.payload.order.id!==payload.order.id),{payload,error}]);return true;}catch{return false;}
+    }
+    function afOrderDropDraft(id){
+      const list=afOrderDrafts();if(list.some(p=>p.invalid))return false;
+      try{afOrderWriteDrafts(list.filter(p=>p.payload.order.id!==id));return true;}catch{return false;}
+    }
+    // Compare server-persisted order fields, not client-only timestamps or calendar IDs.
+    function afOrderCanonical(v){if(Array.isArray(v))return '['+v.map(afOrderCanonical).join(',')+']';if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+afOrderCanonical(v[k])).join(',')+'}';return JSON.stringify(v??null);}
+    function afOrderEquivalent(a,b){
+      if(!a||!b||a.id!==b.id)return false;
+      const row=o=>[o.customer||'',o.date||'',String(o.time||'').slice(0,5),o.sizeId||'',o.sizeName||'',(o.flavours||[]).join(', '),(o.addons||[]).join(', '),Number(o.total||0),Number(o.paidAmount||0),o.paymentStatus||'Paid',o.status,o.items||[],o.deliveryMethod||'Pickup',Number(o.codCharge||0),o.codAddress||'',o.notes||'',o.paymentMethod||'Online',o.priceMode||'normal',Number(o.discountAmount||0),o.priceReason||''];
+      return afOrderCanonical(row(a))===afOrderCanonical(row(b));
+    }
+    function afOrderErrorMessage(res){
+      const detail=String(res?.message||res?.error||'Cloud did not confirm the save.');
+      if(/ORDER_ALREADY_PRODUCED/.test(detail))return 'This cake is already produced. You can change customer or payment details, but not its recipe or quantity.';
+      if(/SAVE_RECIPE_CHANGE_FIRST/.test(detail))return 'Save the changed recipe or quantity as Active first, then mark Completed.';
+      if(/RECON_ADDON_REVIEW/.test(detail))return 'An add-on has no valid recipe. Check Setup or change the add-on, then Save again.';
+      if(/RECON_RECIPE_REVIEW|RECIPE_EMPTY/.test(detail))return 'A product is missing its ingredient recipe. Check Setup, then Save again.';
+      if(/RECON_FLAVOUR_REVIEW/.test(detail))return 'Check the flavour recipe in Setup, then Save again.';
+      return detail;
     }
     function afLiteRenderPending(){
       const list=document.getElementById('orders-list');if(!list)return;
       let host=document.getElementById('af-lite-pending-order');
       if(!host){host=document.createElement('div');host.id='af-lite-pending-order';list.before(host);}
       host.replaceChildren();
-      for(const p of afLitePendingList()){
+      for(const p of afOrderDrafts()){
         const card=document.createElement('div');card.className='rounded-xl border border-amber-300 bg-amber-50 p-3 mb-2 space-y-2 text-xs text-amber-900';
-        const title=document.createElement('div');title.className='font-bold';title.textContent=p.invalid?'Pending order requires review':p.rejected?'Pending order — needs attention':afLitePendingBusy?'Saving — awaiting cloud confirmation':'Pending order — not yet confirmed';
-        card.appendChild(title);
+        const title=document.createElement('div');title.className='font-bold';title.textContent=p.invalid?'Saved draft unreadable — other orders remain available':'Saved draft — review or edit';card.appendChild(title);
         if(!p.invalid){
-          const id=p.payload.order.id;
-          const line=document.createElement('div');line.textContent=p.payload.order.customer+' • '+getOrderDisplaySummary(p.payload.order);card.appendChild(line);
-          if(p.error){const detail=document.createElement('div');detail.textContent=p.error;card.appendChild(detail);}
-          if(!afLitePendingBusy){
-            const retry=document.createElement('button');retry.type='button';retry.className='font-bold underline mr-3';retry.textContent='Retry same order';retry.onclick=()=>afLiteSendPending(id);card.appendChild(retry);
-            if(p.rejected){const discard=document.createElement('button');discard.type='button';discard.className='font-bold underline';discard.textContent='Discard local draft';discard.onclick=()=>{if(afLitePendingBusy)return;if(confirm('Discard the rejected local draft? This does not delete or undo any cloud order.')){const current=afLitePendingList();if(current.some(x=>x.invalid))return;afLiteStorePending(current.filter(x=>x.payload.order.id!==id));afLiteRenderPending();}};card.appendChild(discard);}
-          }
+          const id=p.payload.order.id,line=document.createElement('div');line.textContent=p.payload.order.customer+' • '+getOrderDisplaySummary(p.payload.order);card.appendChild(line);
+          if(p.error){const detail=document.createElement('div');detail.textContent=afOrderErrorMessage({message:p.error});card.appendChild(detail);}
+          const edit=document.createElement('button');edit.type='button';edit.className='font-bold underline mr-3';edit.textContent='Open saved draft';edit.onclick=()=>afOrderResumeDraft(id);card.appendChild(edit);
+          const discard=document.createElement('button');discard.type='button';discard.className='font-bold underline';discard.textContent='Discard draft';discard.onclick=async()=>{if(afOrderSaving)return;if(!confirm('Discard only this local draft? Any confirmed cloud order is kept.'))return;if(afOrderDropDraft(id))afLiteRenderPending();};card.appendChild(discard);
         }
         host.appendChild(card);
       }
     }
-    async function afLiteSendPending(id,quiet=false){
-      const list=afLitePendingList();if(list.some(p=>p.invalid)||afLitePendingBusy)return;
-      const p=id==null?list.find(x=>!x.rejected):list.find(x=>x.payload.order.id===id);if(!p)return;
-      if(!afBasicMode()||!config.scriptUrl||navigator.onLine===false){if(!quiet)showToast('Pending order kept on this device. Connect and retry.',true);return;}
-      if(afPerfWriteBusy||isSyncing){if(!quiet)showToast('Another save is running. Retry pending order shortly.',true);return;}
-      const url=config.scriptUrl,orderId=p.payload.order.id;
-      afLitePendingBusy=true;afLiteRenderPending();
-      try{
-        const res=await pushCloudAction(p.payload);
-        if(config.scriptUrl!==url)return;
-        const current=afLitePendingList();if(current.some(x=>x.invalid))return;
-        if(res?.ok){afLiteStorePending(current.filter(x=>x.payload.order.id!==orderId));showToast('Order confirmed in cloud.');}
-        else{
-          const detail=String(res?.message||res?.error||'Order not confirmed. Retry the same order.');
-          const rejected=['CONFLICT','CLIENT_UPGRADE_REQUIRED','PIN_INVALID','INVALID_ORDER','INVALID_STATUS'].includes(res?.error)||/RECON_(ADDON|RECIPE|FLAVOUR)_REVIEW/.test(detail);
-          afLiteStorePending(current.map(x=>x.payload.order.id===orderId?{...x,rejected,error:detail}:x));
-          if(!quiet||rejected)showToast(detail,true);
-          if(res?.error==='CONFLICT'||res?.error==='DELTA_SYNC_REQUIRED')await syncFromCloud(true,true);
+    async function afOrderResumeDraft(id){
+      if(afOrderSaving)return;
+      const p=afOrderFindDraft(id);if(!p)return;
+      const refreshed=await syncFromCloud(true,true);
+      if(!refreshed){showToast('Could not check latest cloud order. Draft is safe. Connect and try again.',true);return;}
+      const current=orders.find(o=>o.id===id);
+      if(afOrderEquivalent(current,p.payload.order)){afOrderDropDraft(id);renderDashboardAll();showToast('Order already saved in cloud.');if(current)openOrderModal(id);return;}
+      if(!current&&p.payload.action==='editOrder'){showToast('Cloud order no longer exists. Saved draft retained; no duplicate created.',true);return;}
+      if(current&&(p.payload.action==='createOrder'||p.payload.expectedUpdatedAt!==current.updatedAt)){
+        if(!confirm('Cloud order has changed. Open saved draft for review against the latest version? Saving it will replace current order details.')){openOrderModal(id,{payload:{order:current}});return;}
+      }
+      openOrderModal(current?id:null,p);
+    }
+    async function afOrderSaveDirect(payload){
+      // A failed draft write never destroys old drafts; continue only after explicit consent.
+      if(!afOrderKeepDraft(payload)&&!confirm('Local recovery storage is unavailable. Save directly to cloud anyway?'))return {ok:false,error:'LOCAL_DRAFT_UNAVAILABLE'};
+      let res=await pushCloudAction(payload);
+      if(res?.ok){afOrderDropDraft(payload.order.id);return res;}
+      if(['CONFLICT','NETWORK_ERROR','DELTA_SYNC_REQUIRED'].includes(res?.error)){
+        const refreshed=await syncFromCloud(true,true);
+        if(refreshed){
+          const current=orders.find(o=>o.id===payload.order.id);
+          if(afOrderEquivalent(current,payload.order)){afOrderDropDraft(payload.order.id);return {ok:true,recovered:true};}
+          if(current&&res.error==='CONFLICT')return {...res,current};
         }
-      }catch(e){if(!quiet)showToast('Pending order kept. Retry the same order.',true);}
-      finally{afLitePendingBusy=false;renderDashboardAll();afLiteRenderPending();}
+      }
+      afOrderKeepDraft(payload,String(res?.message||res?.error||'Cloud did not confirm save.'));
+      return res||{ok:false,error:'NO_RESPONSE'};
     }
-    function afLiteStageOrder(payload){
-      const list=afLitePendingList();
-      if(afLiteBlocksOrder(payload.order.id)){showToast('This order has an unconfirmed change. Retry it first.',true);afLiteRenderPending();return false;}
-      try{afLiteStorePending([...list,{payload}]);}catch{showToast('Could not store the pending order. Nothing was sent.',true);return false;}
-      closeOrderModal();afLiteRenderPending();showToast('Order saved on device — syncing.');
-      void afLiteSendPending(payload.order.id);return true;
-    }
-    // Automatic retry is deliberately slow and only for unconfirmed transient failures.
-    // Rejected recipes/conflicts remain visible for manual correction and retry.
-    setInterval(()=>{if(document.visibilityState==='visible'&&unlocked&&dashboardVisible&&navigator.onLine!==false)void afLiteSendPending(null,true);},30000);
 
     async function saveOrderFromModal() {
-      if(afLiteBlocksOrder(editingOrderId)){showToast('This order has an unconfirmed change. Retry it first.',true);return;}
+      if(afOrderSaving||afPerfWriteBusy)return;
+      if(!afBasicMode()){showToast('Sync AF Kitchen first.',true);return;}
       const customer = document.getElementById('ord-customer').value.trim();
       if (!customer) {
         showToast('Please enter the customer name.', true);
@@ -5297,102 +5321,47 @@
       const allAddons = [...new Set(finalItems.flatMap(it => it.addons || []))];
       const summarySizeName = finalItems.map(it => `${it.qty}x ${it.sizeName}`).join(', ');
 
-      const btn = document.getElementById('btn-save-order');
-      btn.disabled = true;
-      btn.textContent = 'Saving & Syncing...';
 
-      if (editingOrderId) {
-        const idx = orders.findIndex(o => o.id === editingOrderId);
-        if (idx !== -1) {
-          const oldOrder = orders[idx];
-          if(!afBasicMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync AF Kitchen Basic first.',true);return;}
-
-          const paidAmt = paidAmtEntered;
-
-          const updatedOrder = Object.assign({}, oldOrder, {
-            customer, date: document.getElementById('ord-date').value, time: document.getElementById('ord-time').value,
-            sizeId: finalItems[0].sizeId, sizeName: summarySizeName, flavours: allFlavours, addons: allAddons,
-            items: finalItems, deliveryMethod: modalDeliveryMethod, codCharge: bd.codCharge, codAddress,
-            notes, paymentMethod: modalPayMethod, priceMode: bd.priceMode, discountAmount: bd.discountAmount,
-            priceReason, total, paidAmount: paidAmt, paymentStatus: payStatus, status: workStatus
-          });
-
-          if(afBasicMode()){
-            if(updatedOrder.status==='Completed'&&oldOrder.status!=='Completed'){
-              const res=await pushCloudAction({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
-              if(res?.ok){closeOrderModal();renderDashboardAll();showToast('Order completed and stock confirmed.');}
-              else{showToast(res?.message||res?.error||'Completion not confirmed.',true);await syncFromCloud(true,true);}
-            }else afLiteStageOrder({action:'editOrder',order:updatedOrder,expectedUpdatedAt:oldOrder.updatedAt||''});
-            btn.disabled=false;btn.textContent='Save Order';return;
-          }
-          applyStockDeltaForOrder(updatedOrder, -1);
-
-          orders[idx] = updatedOrder;
-          localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-          closeOrderModal();
-          renderDashboardAll();
-
-          if (config.scriptUrl) {
-            const stockDeltas = [
-              ...getOrderStockDeltas(oldOrder, +1),
-              ...getOrderStockDeltas(updatedOrder, -1)
-            ];
-            const res = await pushCloudAction({
-              action: 'editOrder', order: updatedOrder,
-              expectedUpdatedAt: oldOrder.updatedAt || '',
-              stockDeltas
-            });
-            if (res && res.ok) {
-              showToast('Order updated and inventory synced to the cloud!');
-              renderDashboardAll();
-            } else if (res?.error === 'CONFLICT') {
-              showToast('This order changed on another device. The latest cloud version is being loaded.', true);
-              await syncFromCloud(true, true);
-            } else showToast(`Order updated locally only: ${res?.message || res?.error || 'Cloud not reachable'}. Verify cloud sync.`, true);
-          } else showToast('Order updated and ingredient stock adjusted!');
-        }
-      } else {
-        const newOrd = {
-          id: 'ORD-' + Date.now() + '-' + Math.floor(100 + Math.random() * 900),
-          customer, date: document.getElementById('ord-date').value, time: document.getElementById('ord-time').value,
-          sizeId: finalItems[0].sizeId, sizeName: summarySizeName, flavours: allFlavours, addons: allAddons,
-          items: finalItems, deliveryMethod: modalDeliveryMethod, codCharge: bd.codCharge, codAddress,
-          notes, paymentMethod: modalPayMethod, priceMode: bd.priceMode, discountAmount: bd.discountAmount,
-          priceReason, total, paidAmount: paidAmtEntered, paymentStatus: payStatus, status: 'Active'
-        };
-
-        if(afBasicMode()){
-          afLiteStageOrder({action:'createOrder',order:newOrd});
-          btn.disabled=false;btn.textContent='Save Order';return;
-        }
-        if(!afBasicMode()){btn.disabled=false;btn.textContent='Save Order';showToast('Sync AF Kitchen Basic first.',true);return;}
-        orders.push(newOrd);
-        localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-        applyStockDeltaForOrder(newOrd, -1);
-        closeOrderModal();
-        renderDashboardAll();
-
-        if (config.scriptUrl) {
-          const res = await pushCloudAction({ action: 'createOrder', order: newOrd, stockDeltas: getOrderStockDeltas(newOrd, -1) });
-          if (res && res.ok) {
-            showToast('Order saved to Google Sheets and inventory updated!');
-            renderDashboardAll();
-          } else showToast(`Order saved locally only: ${res?.message || res?.error || 'Cloud not reachable'}. Please verify before continuing.`, true);
-        } else showToast('Order saved and ingredient quantities deducted from inventory!');
-      }
-
-      btn.disabled = false;
+      const oldOrder=editingOrderId?orders.find(o=>o.id===editingOrderId):null;
+      if(editingOrderId&&!oldOrder){showToast('Order no longer exists in cloud. Your form has been kept.',true);return;}
+      const order={
+        ...(oldOrder||{}),id:afOrderModalId,customer,date:document.getElementById('ord-date').value,time:document.getElementById('ord-time').value,
+        sizeId:finalItems[0].sizeId,sizeName:summarySizeName,flavours:allFlavours,addons:allAddons,items:finalItems,
+        deliveryMethod:modalDeliveryMethod,codCharge:bd.codCharge,codAddress,notes,paymentMethod:modalPayMethod,
+        priceMode:bd.priceMode,discountAmount:bd.discountAmount,priceReason,total,paidAmount:paidAmtEntered,paymentStatus:payStatus,
+        status:editingOrderId?workStatus:'Active'
+      };
+      const payload=editingOrderId?{action:'editOrder',order,expectedUpdatedAt:afOrderModalBase}:{action:'createOrder',order};
+      const btn=document.getElementById('btn-save-order');
+      afOrderSaving=true;btn.disabled=true;btn.textContent='Saving...';
+      let saved=false;
+      try{
+        const res=await afOrderSaveDirect(payload);
+        if(res.ok){saved=true;showToast(order.status==='Completed'?'Order saved; stock confirmed.':'Order saved.');}
+        else if(res.current){
+          // No automatic overwrite: explicit decision, then another Save.
+          if(confirm('The cloud order changed. Keep your form and review it before saving against the latest cloud version? Saving again will replace current order details.')){
+            editingOrderId=res.current.id;afOrderModalBase=res.current.updatedAt;
+            document.getElementById('ord-status-box').classList.remove('hidden');
+            document.getElementById('btn-delete-order-modal').classList.remove('hidden');
+            showToast('Review your form and press Save Changes.',true);
+          }else showToast('No changes applied. Your form is still open.',true);
+        }else showToast(afOrderErrorMessage(res),true);
+      }catch(e){showToast('Save not confirmed. Your form is still open. Retry the same order.',true);}
+      finally{afOrderSaving=false;btn.disabled=false;btn.textContent=editingOrderId?'Save Changes':'Save Order';}
+      if(saved){closeOrderModal();renderDashboardAll();}else afLiteRenderPending();
     }
 
     async function deleteEditingOrder() {
-      if (!editingOrderId) return;
+      if (afOrderSaving||!editingOrderId) return;
       const targetId = editingOrderId;
       closeOrderModal();
       await confirmDeleteOrderById(targetId);
     }
 
     async function confirmDeleteOrderById(orderId) {
-      if(afLiteBlocksOrder(orderId)){showToast('This order has an unconfirmed change. Retry it first.',true);return;}
+      if(afOrderSaving||afPerfWriteBusy){showToast('A save is running. Try again shortly.',true);return;}
+      if(afOrderFindDraft(orderId)&&!confirm('A saved local draft exists for this order. Continue using the current cloud order? The draft will remain available for review.'))return;
       const idx = orders.findIndex(o => o.id === orderId);
       if (idx === -1) return;
       const target = orders[idx];
