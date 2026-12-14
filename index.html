@@ -5267,7 +5267,7 @@
       const refreshed=await syncFromCloud(true,true);
       if(!refreshed){showToast('Could not check latest cloud order. Draft is safe. Connect and try again.',true);return;}
       const current=orders.find(o=>o.id===id);
-      if(afOrderEquivalent(current,p.payload.order)){afOrderDropDraft(id);renderDashboardAll();showToast('Order already saved in cloud.');if(current)openOrderModal(id);return;}
+      if(afOrderEquivalent(current,p.payload.order)){afOrderDropDraft(id);renderDashboardAll();showToast('Order already saved in cloud.');if(current)openOrderModal(id,{payload:{order:current}});return;}
       if(!current&&p.payload.action==='editOrder'){showToast('Cloud order no longer exists. Saved draft retained; no duplicate created.',true);return;}
       if(current&&(p.payload.action==='createOrder'||p.payload.expectedUpdatedAt!==current.updatedAt)){
         if(!confirm('Cloud order has changed. Open saved draft for review against the latest version? Saving it will replace current order details.')){openOrderModal(id,{payload:{order:current}});return;}
@@ -5284,7 +5284,7 @@
         if(refreshed){
           const current=orders.find(o=>o.id===payload.order.id);
           if(afOrderEquivalent(current,payload.order)){afOrderDropDraft(payload.order.id);return {ok:true,recovered:true};}
-          if(current&&res.error==='CONFLICT')return {...res,current};
+          if(current&&res.error==='CONFLICT'){afOrderKeepDraft(payload,String(res.message||res.error));return {...res,current};}
         }
       }
       afOrderKeepDraft(payload,String(res?.message||res?.error||'Cloud did not confirm save.'));
@@ -5333,7 +5333,8 @@
       };
       const payload=editingOrderId?{action:'editOrder',order,expectedUpdatedAt:afOrderModalBase}:{action:'createOrder',order};
       const btn=document.getElementById('btn-save-order');
-      afOrderSaving=true;btn.disabled=true;btn.textContent='Saving...';
+      const controls=[...document.getElementById('order-modal').querySelectorAll('button,input,select,textarea')].map(el=>[el,el.disabled]);
+      afOrderSaving=true;for(const [el] of controls)el.disabled=true;btn.textContent='Saving...';
       let saved=false;
       try{
         const res=await afOrderSaveDirect(payload);
@@ -5348,7 +5349,7 @@
           }else showToast('No changes applied. Your form is still open.',true);
         }else showToast(afOrderErrorMessage(res),true);
       }catch(e){showToast('Save not confirmed. Your form is still open. Retry the same order.',true);}
-      finally{afOrderSaving=false;btn.disabled=false;btn.textContent=editingOrderId?'Save Changes':'Save Order';}
+      finally{afOrderSaving=false;for(const [el,disabled] of controls)el.disabled=disabled;btn.disabled=false;btn.textContent=editingOrderId?'Save Changes':'Save Order';}
       if(saved){closeOrderModal();renderDashboardAll();}else afLiteRenderPending();
     }
 
