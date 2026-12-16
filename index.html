@@ -325,12 +325,13 @@
           </div>
         </div>
 
-        <div class="flex gap-2">
-          <input type="text" id="new-flavour-name" placeholder="Enter a new flavour name (e.g. Matcha Green Tea)..." class="flex-1 px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 bg-stone-50/50" onkeydown="if(event.key==='Enter') addFlavourItem()" />
-          <button type="button" onclick="addFlavourItem()" class="bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl flex items-center gap-1.5 shrink-0">
-            <i data-lucide="plus" class="w-4 h-4"></i> Add
+        <form id="add-flavour-form" class="flex gap-2" onsubmit="event.preventDefault(); addFlavourItem();">
+          <input type="text" id="new-flavour-name" aria-label="New flavour name" placeholder="Enter a new flavour name..." class="flex-1 min-w-0 w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 bg-stone-50/50" />
+          <button type="submit" class="bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl flex items-center gap-1.5 shrink-0">
+            <i data-lucide="plus" class="w-4 h-4 pointer-events-none"></i> Add
           </button>
-        </div>
+        </form>
+        <p id="add-flavour-feedback" role="status" aria-live="polite" class="hidden text-xs font-semibold"></p>
 
         <div id="setup-flavours-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
       </div>
@@ -2066,7 +2067,7 @@
       });
     }
 
-    function updateConfigDraftStatus() {
+    function updateConfigDraftStatus(refreshIcons = true) {
       const draftBar = document.getElementById('config-draft-bar');
       const publishedBar = document.getElementById('config-published-bar');
       if (!draftBar || !publishedBar) return;
@@ -2084,14 +2085,14 @@
         saveBtn.classList.remove('opacity-50', 'cursor-not-allowed');
       }
       if (revertBtn) revertBtn.disabled = !publishedConfig && !config.scriptUrl;
-      if (window.lucide) lucide.createIcons();
+      if (refreshIcons && window.lucide) lucide.createIcons();
     }
 
-    function markConfigDraft() {
+    function markConfigDraft(refreshIcons = true) {
       hasConfigDraft = true;
       localStorage.setItem(CONFIG_DRAFT_KEY, '1');
       saveLocalConfig();
-      updateConfigDraftStatus();
+      updateConfigDraftStatus(refreshIcons);
     }
 
     function clearConfigDraftFlag() {
@@ -3239,12 +3240,11 @@
       if (window.lucide) lucide.createIcons();
     }
 
-    function renderStep2() {
-      document.getElementById('cfg-max-flavours').value = config.maxFlavours || 2;
+    function renderFlavourList() {
       const fList = document.getElementById('setup-flavours-list');
       fList.innerHTML = config.flavours.map((f, idx) => `
         <div class="flex items-center justify-between gap-2 bg-stone-50 border border-stone-200 px-3 py-2 rounded-xl">
-          <input type="text" value="${f.name}" onchange="config.flavours[${idx}].name = this.value; markConfigDraft()"
+          <input type="text" value="${escapeHtmlText(f.name)}" onchange="config.flavours[${idx}].name = this.value; markConfigDraft()"
             class="flex-1 text-xs font-bold bg-transparent text-stone-800 focus:shadow-none" />
           <button type="button" onclick="config.flavours.splice(${idx}, 1); renderStep2(); lucide.createIcons();; markConfigDraft()" class="text-stone-400 hover:text-rose-600 p-1">
             <i data-lucide="x" class="w-3.5 h-3.5"></i>
@@ -3252,6 +3252,11 @@
         </div>
       `).join('');
 
+    }
+
+    function renderStep2() {
+      document.getElementById('cfg-max-flavours').value = config.maxFlavours || 2;
+      renderFlavourList();
       const aList = document.getElementById('setup-addons-list');
       aList.innerHTML = config.addons.map((a, idx) => `
         <div class="flex items-center gap-2 bg-stone-50 border border-stone-200 p-2 rounded-xl">
@@ -3271,14 +3276,40 @@
       `).join('');
     }
 
+    function showFlavourFeedback(message, isError = false) {
+      const el = document.getElementById('add-flavour-feedback');
+      el.textContent = message;
+      el.className = 'text-xs font-semibold ' + (isError ? 'text-rose-600' : 'text-emerald-700');
+    }
+
     function addFlavourItem() {
       const inp = document.getElementById('new-flavour-name');
       const val = inp.value.trim();
-      if (!val) return;
-      config.flavours.push({ id: 'flv_' + Date.now(), name: val, active: true });
-      markConfigDraft();
+      if (!val) { showFlavourFeedback('Enter a flavour name first.', true); return; }
+      if (!Array.isArray(config.flavours)) { showFlavourFeedback('Flavour settings could not be loaded. Reopen Setup and try again.', true); return; }
+      if (config.flavours.some(f => String(f.name).trim().toLowerCase() === val.toLowerCase())) {
+        showFlavourFeedback('This flavour already exists.', true);
+        return;
+      }
+      const previousDraft = hasConfigDraft;
+      const newItem = { id: 'flv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10), name: val, active: true };
+      config.flavours.push(newItem);
+      try {
+        // Persist only once; do not refresh icons or other Setup panels before Add completes.
+        markConfigDraft(false);
+      } catch (error) {
+        config.flavours.pop();
+        hasConfigDraft = previousDraft;
+        try {
+          if (previousDraft) localStorage.setItem(CONFIG_DRAFT_KEY, '1');
+          else localStorage.removeItem(CONFIG_DRAFT_KEY);
+        } catch (_) { /* Keep the original error visible. */ }
+        showFlavourFeedback('Could not save flavour on this device. Check device storage and try again.', true);
+        return;
+      }
       inp.value = '';
-      renderStep2();
+      renderFlavourList();
+      showFlavourFeedback('Flavour added on this device. Use Save to All Devices to publish.');
       if (window.lucide) lucide.createIcons();
     }
 
@@ -3520,7 +3551,7 @@
           <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-stone-50 border border-stone-200 p-2 rounded-xl">
             <select onchange="config.flavourRulesByTarget['${activeRecipeTarget}'][${fIdx}].flavourName = this.value; renderRecipeCostPreview(); markConfigDraft()"
               class="flex-1 px-2.5 py-1.5 text-xs font-bold bg-white rounded-lg border border-stone-200">
-              ${config.flavours.map(f => `<option value="${f.name}" ${f.name === fr.flavourName ? 'selected' : ''}>Flavours: ${f.name}</option>`).join('')}
+              ${config.flavours.map(f => `<option value="${escapeHtmlText(f.name)}" ${f.name === fr.flavourName ? 'selected' : ''}>Flavours: ${escapeHtmlText(f.name)}</option>`).join('')}
             </select>
             <select onchange="config.flavourRulesByTarget['${activeRecipeTarget}'][${fIdx}].ingId = this.value; renderStep4(); lucide.createIcons(); markConfigDraft()"
               class="flex-1 px-2.5 py-1.5 text-xs font-semibold bg-white rounded-lg border border-stone-200">
@@ -5108,12 +5139,12 @@
         </button>
       `).join('');
 
-      document.getElementById('ord-flavour-options').innerHTML = config.flavours.map(f => {
+      document.getElementById('ord-flavour-options').innerHTML = config.flavours.map((f, idx) => {
         const selected = modalFlavours.includes(f.name);
         return `
-          <button type="button" onclick="toggleModalFlavour('${f.name.replace(/'/g, "\\'")}')"
+          <button type="button" onclick="toggleModalFlavour(config.flavours[${idx}].name)"
             class="px-3 py-1.5 rounded-xl text-xs font-bold border transition ${selected ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-200'}">
-            ${f.name}
+            ${escapeHtmlText(f.name)}
           </button>
         `;
       }).join('');
@@ -5743,7 +5774,7 @@
     document.addEventListener('change', event => {
       const target = event.target;
       if (!target || !target.closest || !target.closest('#setup-view')) return;
-      if (['cfg-pin', 'cfg-script-url', 'import-json-input'].includes(target.id)) return;
+      if (['cfg-pin', 'cfg-script-url', 'import-json-input', 'new-flavour-name'].includes(target.id)) return;
       if (['cfg-biz-name', 'cfg-owner-name', 'cfg-tagline', 'cfg-currency', 'cfg-max-flavours'].includes(target.id)) {
         syncStep1Inputs();
       }
@@ -5754,7 +5785,7 @@
       const button = event.target?.closest?.('#setup-view button');
       if (!button) return;
       const handler = button.getAttribute('onclick') || '';
-      if (/config\.(sizes|flavours|addons|ingredients|recipes|flavourRules)|addProductSize|removeProductSize|addFlavourItem|addAddonItem|addIngredientItem|removeIngredient|addRecipeRow|addFlavourRuleRow|resetToSample|clearAllSetup/.test(handler)) {
+      if (/config\.(sizes|flavours|addons|ingredients|recipes|flavourRules)|addProductSize|removeProductSize|addAddonItem|addIngredientItem|removeIngredient|addRecipeRow|addFlavourRuleRow|resetToSample|clearAllSetup/.test(handler)) {
         markConfigDraft();
       }
     });
