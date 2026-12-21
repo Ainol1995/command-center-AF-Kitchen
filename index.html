@@ -2314,7 +2314,7 @@
         showToast('Settings published. All connected devices can now use this version.');
       } else {
         markConfigDraft();
-        showToast('Could not publish settings. Your local draft is safe on this device.', true);
+        showToast(`Could not publish settings (${result?.error || 'UNKNOWN_ERROR'}): ${result?.message || 'The cloud service did not confirm the save.'} Your local draft is safe on this device.`, true);
       }
       if (btn) { btn.disabled = !config.scriptUrl; btn.innerHTML = '<i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i><span>Save to All Devices</span>'; }
       updateConfigDraftStatus();
