@@ -2298,7 +2298,7 @@
         const old = prevIngs.get(String(item.id));
         const metadata = Object.fromEntries(['id','name','category','unit','packQty','packPrice','lowAlert'].map(k=>[k,item[k]]));
         // A new ingredient needs its initial balance once; existing stock is never part of settings publish.
-        if (!old) metadata.stock = item.stock;
+        if (!old) metadata.stock = Number.isFinite(Number(item.stock)) ? Number(item.stock) : 0;
         if (!old || ['name','category','unit','packQty','packPrice','lowAlert'].some(k=>JSON.stringify(item[k])!==JSON.stringify(old[k])))
           patch.ingredientUpserts.push(metadata);
       }
